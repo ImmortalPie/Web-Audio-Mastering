@@ -1,10 +1,8 @@
 # Web Audio Mastering
 
-A desktop app for mastering AI-generated music (Suno, Udio, etc.) or any other audio to streaming-ready quality.
+A standalone web app for mastering AI-generated music (Suno, Udio, etc.) or any other audio to streaming-ready quality.
 
-**[Try it in your browser](https://entrepeneur4lyf.github.io/Web-Audio-Mastering/)** - No installation required!
-
-**Source:** https://github.com/entrepeneur4lyf/Web-Audio-Mastering
+**Upstream Source:** https://github.com/entrepeneur4lyf/Web-Audio-Mastering
 
 Brought to you by *stonedoubt* ![stonedoubt studio](web/logo-icon.png) *studio*
 
@@ -47,13 +45,12 @@ Brought to you by *stonedoubt* ![stonedoubt studio](web/logo-icon.png) *studio*
 
 See [DSP-SIGNAL-CHAIN.md](DSP-SIGNAL-CHAIN.md) for more details on the DSP signal chain.
 
-## Download
+## What Changed in This Fork
 
-Get the latest release for your platform:
-
-- **Windows** - `.exe` portable
-- **macOS** - `.dmg` disk image
-- **Linux** - `.AppImage`
+- **Standalone Web App:** Removed Electron desktop dependencies and build targets so the app runs purely as a lightweight static web app.
+- **Batch Folder Mastering:** Added local folder batch processing ([web/ui/batch.js](web/ui/batch.js)) to master multiple audio files in one pass, with optional `AI Fix` EQ + `Studio` (48kHz/24-bit) defaults and export to a chosen output folder or browser downloads.
+- **Shared DSP Chain & Tests:** Extracted a unified DSP chain ([web/lib/dsp/chain.js](web/lib/dsp/chain.js)) and added Vitest unit tests ([web/lib/dsp/dsp.test.js](web/lib/dsp/dsp.test.js)).
+- **Static Hosting Build Fixes:** Updated [vite.config.js](vite.config.js) to use relative asset paths (`./`) for any static host or subpath and keep the Vite cache in root `node_modules/.vite`.
 
 ## Usage
 
@@ -70,26 +67,24 @@ Get the latest release for your platform:
 npm install
 
 # Run in development
-npm start
+npm run dev
 
-# Build web output (for GitHub Pages / static hosting)
-npm run build:web
+# Build static web output (dist/)
+npm run build
 
 # Preview the production build locally
 npm run preview
 
-# Build for your platform
-npm run build:win    # Windows
-npm run build:mac    # macOS (requires Mac)
-npm run build:linux  # Linux
+# Run DSP unit tests
+npm test
 ```
 ## Tech Stack
 
-- Electron 39
 - Vite 7 (build system)
 - Web Audio API (preview and export processing)
 - Pure JavaScript LUFS measurement (ITU-R BS.1770-4)
 - WaveSurfer.js (waveform visualization)
+- Vitest (unit testing)
 
 ## License
 
