@@ -4,7 +4,7 @@
  */
 
 import WaveSurfer from 'wavesurfer.js';
-import { formatTime } from './transport.js';
+import { audioBufferToBlob } from './encoder.js';
 
 // ============================================================================
 // Module State
@@ -133,51 +133,22 @@ export function destroyWaveSurfer() {
 }
 
 /**
- * Get the WaveSurfer instance
- * @returns {WaveSurfer|null}
- */
-export function getWaveSurfer() {
-  return wavesurfer;
-}
-
-/**
  * Switch waveform back to original (for FX bypass)
  * This reloads from the stored original blob URL instead of creating a new WAV
  */
 export function showOriginalWaveform() {
   if (!wavesurfer || !originalBlobUrl) return;
 
-  console.log('[Waveform] Switching to original waveform');
-  wavesurfer.load(originalBlobUrl);
-}
-
-// ============================================================================
-// Peak Extraction
-// ============================================================================
-
-/**
- * Extract peaks from audio buffer for waveform display
- * @param {AudioBuffer} audioBuffer - Source audio buffer
- * @param {number} numPeaks - Number of peaks to extract
- * @returns {number[]} Array of peak values
- */
-export function extractPeaks(audioBuffer, numPeaks = 800) {
-  const channelData = audioBuffer.getChannelData(0);
-  const samplesPerPeak = Math.floor(channelData.length / numPeaks);
-  const peaks = [];
-
-  for (let i = 0; i < numPeaks; i++) {
-    const start = i * samplesPerPeak;
-    const end = Math.min(start + samplesPerPeak, channelData.length);
-    let max = 0;
-    for (let j = start; j < end; j++) {
-      const abs = Math.abs(channelData[j]);
-      if (abs > max) max = abs;
-    }
-    peaks.push(max);
+  const duration = wavesurfer.getDuration();
+  const progress = duration > 0 ? wavesurfer.getCurrentTime() / duration : 0;
+  if (progress > 0) {
+    wavesurfer.once('ready', () => {
+      wavesurfer?.seekTo(Math.min(1, Math.max(0, progress)));
+    });
   }
 
-  return peaks;
+  console.log('[Waveform] Switching to original waveform');
+  wavesurfer.load(originalBlobUrl);
 }
 
 // ============================================================================
@@ -312,8 +283,11 @@ export function updateWaveSurferProgress(time, duration) {
 export function updateWaveformBuffer(audioBuffer) {
   if (!wavesurfer) return;
 
-  // Create WAV blob from AudioBuffer
-  const blob = audioBufferToWavBlob(audioBuffer);
+  const duration = wavesurfer.getDuration();
+  const progress = duration > 0 ? wavesurfer.getCurrentTime() / duration : 0;
+
+  // Create WAV blob from AudioBuffer (shared encoder utility)
+  const blob = audioBufferToBlob(audioBuffer);
 
   // Revoke old URL and create new one
   if (currentBlobUrl) {
@@ -321,63 +295,14 @@ export function updateWaveformBuffer(audioBuffer) {
   }
   currentBlobUrl = URL.createObjectURL(blob);
 
+  if (progress > 0) {
+    wavesurfer.once('ready', () => {
+      wavesurfer?.seekTo(Math.min(1, Math.max(0, progress)));
+    });
+  }
+
   // Load new audio into WaveSurfer (it will extract its own peaks)
   wavesurfer.load(currentBlobUrl);
 
   console.log('[Waveform] Updated with new buffer, duration:', audioBuffer.duration);
-}
-
-/**
- * Convert AudioBuffer to WAV Blob for WaveSurfer
- * @param {AudioBuffer} buffer - Source audio buffer
- * @returns {Blob} WAV blob
- */
-function audioBufferToWavBlob(buffer) {
-  const numChannels = buffer.numberOfChannels;
-  const sampleRate = buffer.sampleRate;
-  const length = buffer.length;
-  const bytesPerSample = 2; // 16-bit
-  const blockAlign = numChannels * bytesPerSample;
-  const dataSize = length * blockAlign;
-
-  const arrayBuffer = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(arrayBuffer);
-
-  const writeString = (offset, str) => {
-    for (let i = 0; i < str.length; i++) {
-      view.setUint8(offset + i, str.charCodeAt(i));
-    }
-  };
-
-  writeString(0, 'RIFF');
-  view.setUint32(4, 36 + dataSize, true);
-  writeString(8, 'WAVE');
-  writeString(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * blockAlign, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, 16, true);
-  writeString(36, 'data');
-  view.setUint32(40, dataSize, true);
-
-  const channels = [];
-  for (let i = 0; i < numChannels; i++) {
-    channels.push(buffer.getChannelData(i));
-  }
-
-  let offset = 44;
-  for (let i = 0; i < length; i++) {
-    for (let ch = 0; ch < numChannels; ch++) {
-      const sample = Math.max(-1, Math.min(1, channels[ch][i]));
-      // Use symmetric scaling for consistency across encoders
-      const intSample = Math.round(sample * 32767);
-      view.setInt16(offset, intSample, true);
-      offset += 2;
-    }
-  }
-
-  return new Blob([arrayBuffer], { type: 'audio/wav' });
 }

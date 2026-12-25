@@ -1,7 +1,7 @@
-// Import DSP Worker Interface
+// DSP Worker Interface
 import { initDSPWorker, getDSPWorker } from './workers/worker-interface.js';
 
-// Import DSP modules
+// DSP modules
 import {
   measureLUFS,
   findTruePeak,
@@ -11,15 +11,12 @@ import {
   getDCOffsetSeverity
 } from './lib/dsp/index.js';
 
-// Import presets
+// Presets
 import { eqPresets, outputPresets } from './lib/presets/index.js';
 
-// Import UI modules
+// UI modules
 import {
   // Controls
-  eqValues,
-  inputGainValue,
-  ceilingValueDb,
   targetLufsDb,
   getCurrentSettings,
   getExportSettings,
@@ -29,17 +26,15 @@ import {
   setupOutputPresets,
   updateOutputPresetButtons,
   setTargetLufs,
-  // Meters
+  // Meters & Transport
   meterState,
   startMeter,
   stopMeter,
-  updateLufsDisplay,
   playerState,
   formatTime,
   updatePlayPauseIcon,
-  // Encoder
+  // Encoder & Renderer
   encodeWAVAsync,
-  // Renderer
   renderOffline,
   renderToAudioBuffer,
   resampleAudioBuffer,
@@ -50,79 +45,52 @@ import {
   updateWaveformBuffer,
   showOriginalWaveform
 } from './ui/index.js';
-
-let currentFile = null; // Store the currently selected File object (browser)
-
-
-// DSP functions imported from ./lib/dsp/index.js
-// Presets imported from ./lib/presets/index.js
-// UI state and functions imported from ./ui/index.js
+import { spectrogram } from './ui/spectrogram.js';
+import { initBatchMastering } from './ui/batch.js';
 
 // ============================================================================
-// Application State (Audio-specific - UI state in ./ui/ modules)
+// Application State
 // ============================================================================
+
+let currentFile = null;
 
 const audioNodes = {
   context: null,
   source: null,
   buffer: null,
   analyser: null,
-  analyserL: null,   // Left channel analyser for meter
-  analyserR: null,   // Right channel analyser for meter
+  analyserL: null,
+  analyserR: null,
   meterSplitter: null,
-  directMeterUpmix: null, // Up-mix node for meter when bypassed
-  gain: null,
-  // Input gain (first in chain)
-  inputGain: null,
-  // Effects chain
-  highpass: null,
-  lowshelf: null,    // mud cut
-  highshelf: null,   // air boost
-  midPeak: null,     // harshness
-  compressor: null,
-  limiter: null,
-  // 5-band EQ
-  eqLow: null,
-  eqLowMid: null,
-  eqMid: null,
-  eqHighMid: null,
-  eqHigh: null,
-  // Stereo width (M/S processing)
-  stereoSplitter: null,
-  stereoMerger: null,
-  midGainL: null,
-  midGainR: null,
-  sideGainL: null,
-  sideGainR: null
+  directMeterUpmix: null,
+  gain: null
 };
 
 const fileState = {
   selectedFilePath: null,
-  originalBuffer: null,      // Original audio buffer
-  normalizedBuffer: null,    // Loudness normalized buffer
-  processedBuffer: null,     // Buffer after denoise/exciter processing
-  isNormalizing: false,      // True while normalization is in progress
-  isProcessingEffects: false, // True while applying denoise/exciter
-  dcOffset: null,            // DC offset info { percent, severity, removed }
-  // Cached render buffer architecture
-  cachedRenderBuffer: null,  // Fully rendered buffer (all DSP applied)
-  cachedRenderLufs: null,    // LUFS measured from cached buffer
-  isRenderingCache: false,   // True while rendering to cache
-  cacheRenderVersion: 0      // Increments on each settings change
+  originalBuffer: null,          // Decoded input audio (DC offset removed)
+  originalLufs: null,
+  originalTruePeak: null,
+  originalSampleRate: null,
+  normalizedBuffer: null,        // Lazy LUFS-normalized copy (only built when Lvl Match is ON)
+  normalizedTargetLufs: null,
+  dcOffset: null,                // { percent, severity, removed }
+  cachedRenderBuffer: null,      // Full-chain mastered preview/export buffer
+  cachedRenderLufs: null,
+  cachedRenderSettingsKey: null, // DSP settings fingerprint for instant export reuse
+  isRenderingCache: false,
+  cacheRenderVersion: 0
 };
-
-// Level meter state imported from ./ui/meters.js
 
 let isProcessing = false;
 let processingCancelled = false;
-let processingPromise = null; // Track processing for proper cancellation
+let processingPromise = null;
 
 // ============================================================================
-// DOM Elements (File handling - UI controls in ./ui/ modules)
+// DOM Elements
 // ============================================================================
 
-const fileInput = document.getElementById('fileInput'); // Browser file input
-
+const fileInput = document.getElementById('fileInput');
 const selectFileBtn = document.getElementById('selectFile');
 const changeFileBtn = document.getElementById('changeFile');
 const fileZoneContent = document.getElementById('fileZoneContent');
@@ -132,14 +100,54 @@ const fileMeta = document.getElementById('fileMeta');
 const dcOffsetBadge = document.getElementById('dcOffsetBadge');
 const dropZone = document.getElementById('dropZone');
 const processBtn = document.getElementById('processBtn');
-const cancelBtn = document.getElementById('cancelBtn');
-const progressContainer = document.getElementById('progressContainer');
-const progressFill = document.getElementById('progressFill');
-const progressText = document.getElementById('progressText');
 const statusMessage = document.getElementById('statusMessage');
 const seekBar = document.getElementById('seekBar');
+const miniFormat = document.getElementById('mini-format');
 
-// Toast helper with auto-clear
+// Transport elements
+const playBtn = document.getElementById('playBtn');
+const stopBtn = document.getElementById('stopBtn');
+const bypassBtn = document.getElementById('bypassBtn');
+const levelMatchBtn = document.getElementById('levelMatchBtn');
+const currentTimeEl = document.getElementById('currentTime');
+const durationEl = document.getElementById('duration');
+
+// Settings elements
+const normalizeLoudness = document.getElementById('normalizeLoudness');
+const truePeakLimit = document.getElementById('truePeakLimit');
+const cleanLowEnd = document.getElementById('cleanLowEnd');
+const glueCompression = document.getElementById('glueCompression');
+const deharsh = document.getElementById('deharsh');
+const centerBass = document.getElementById('centerBass');
+const cutMud = document.getElementById('cutMud');
+const addAir = document.getElementById('addAir');
+const tapeWarmth = document.getElementById('tapeWarmth');
+const addPunch = document.getElementById('addPunch');
+const sampleRate = document.getElementById('sampleRate');
+const bitDepth = document.getElementById('bitDepth');
+const ditherNoiseShaping = document.getElementById('ditherNoiseShaping');
+const ditherNoiseShapingRow = document.getElementById('ditherNoiseShapingRow');
+const targetLufsSlider = document.getElementById('targetLufs');
+const targetLufsValue = document.getElementById('targetLufsValue');
+const stereoWidthSlider = document.getElementById('stereoWidth');
+const stereoWidthValue = document.getElementById('stereoWidthValue');
+const outputLufsDisplay = document.getElementById('outputLufs');
+
+// Loading modal elements
+const loadingModal = document.getElementById('loadingModal');
+const loadingText = document.getElementById('loadingText');
+const loadingProgressBar = document.getElementById('loadingProgressBar');
+const loadingPercent = document.getElementById('loadingPercent');
+const modalCancelBtn = document.getElementById('modalCancelBtn');
+
+// Spectrogram elements
+const spectroBtn = document.getElementById('spectroBtn');
+const spectrogramContainer = document.getElementById('spectrogramContainer');
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
 let toastTimeout = null;
 function showToast(message, type = '', duration = 5000) {
   if (toastTimeout) clearTimeout(toastTimeout);
@@ -153,33 +161,65 @@ function showToast(message, type = '', duration = 5000) {
   }
 }
 
-// Mini checklist
-const miniFormat = document.getElementById('mini-format');
+function showLoadingModal(text, percent, showCancel = false) {
+  const numericPercent = Number(percent);
+  const clamped = Number.isFinite(numericPercent) ? Math.max(0, Math.min(100, numericPercent)) : 0;
+  const displayPercent = Math.round(clamped);
 
-// Settings elements (referenced for special handling)
-const normalizeLoudness = document.getElementById('normalizeLoudness');
-const sampleRate = document.getElementById('sampleRate');
-const bitDepth = document.getElementById('bitDepth');
-const ditherNoiseShaping = document.getElementById('ditherNoiseShaping');
-const ditherNoiseShapingRow = document.getElementById('ditherNoiseShapingRow');
-const targetLufsSlider = document.getElementById('targetLufs');
-const targetLufsValue = document.getElementById('targetLufsValue');
-const stereoWidthSlider = document.getElementById('stereoWidth');
-const stereoWidthValue = document.getElementById('stereoWidthValue');
-const outputLufsDisplay = document.getElementById('outputLufs');
+  loadingModal.classList.remove('hidden');
+  loadingText.textContent = text;
+  loadingProgressBar.style.width = `${displayPercent}%`;
+  loadingPercent.textContent = `${displayPercent}%`;
+  modalCancelBtn.classList.toggle('hidden', !showCancel);
+}
 
-// Transport display elements
-const currentTimeEl = document.getElementById('currentTime');
-const durationEl = document.getElementById('duration');
-import { spectrogram } from './ui/spectrogram.js';
+function hideLoadingModal() {
+  loadingModal.classList.add('hidden');
+  modalCancelBtn.classList.add('hidden');
+}
 
-// ... (existing helper imports)
+function updateDitherControlState() {
+  if (!bitDepth || !ditherNoiseShaping || !ditherNoiseShapingRow) return;
+  const is16Bit = (parseInt(bitDepth.value, 10) || 16) === 16;
+  ditherNoiseShaping.disabled = !is16Bit;
+  ditherNoiseShapingRow.classList.toggle('disabled', !is16Bit);
+}
 
-// ===================================
+function updateChecklist() {
+  miniFormat.classList.toggle('active', fileState.selectedFilePath !== null);
+}
+
+/**
+ * Deterministic fingerprint of DSP-affecting settings (excludes output format options)
+ * so Export WAV can reuse cachedRenderBuffer directly when settings haven't changed.
+ */
+function getDspSettingsKey(settings) {
+  return JSON.stringify({
+    inputGain: Number(settings.inputGain) || 0,
+    deharsh: !!settings.deharsh,
+    addAir: !!settings.addAir,
+    tapeWarmth: !!settings.tapeWarmth,
+    addPunch: !!settings.addPunch,
+    cleanLowEnd: !!settings.cleanLowEnd,
+    cutMud: !!settings.cutMud,
+    glueCompression: !!settings.glueCompression,
+    centerBass: !!settings.centerBass,
+    stereoWidth: Number.isFinite(Number(settings.stereoWidth)) ? Number(settings.stereoWidth) : 100,
+    eqLow: Number(settings.eqLow) || 0,
+    eqLowMid: Number(settings.eqLowMid) || 0,
+    eqMid: Number(settings.eqMid) || 0,
+    eqHighMid: Number(settings.eqHighMid) || 0,
+    eqHigh: Number(settings.eqHigh) || 0,
+    normalizeLoudness: !!settings.normalizeLoudness,
+    targetLufs: Number(settings.targetLufs),
+    truePeakLimit: !!settings.truePeakLimit,
+    truePeakCeiling: Number(settings.truePeakCeiling)
+  });
+}
+
+// ============================================================================
 // Spectrogram Setup
-// ===================================
-const spectroBtn = document.getElementById('spectroBtn');
-const spectrogramContainer = document.getElementById('spectrogramContainer');
+// ============================================================================
 
 if (spectroBtn && spectrogramContainer) {
   spectrogram.mount('spectrogramContainer');
@@ -196,44 +236,9 @@ if (spectroBtn && spectrogramContainer) {
   });
 }
 
-function updateDitherControlState() {
-  if (!bitDepth || !ditherNoiseShaping || !ditherNoiseShapingRow) return;
-
-  const is16Bit = (parseInt(bitDepth.value) || 16) === 16;
-  ditherNoiseShaping.disabled = !is16Bit;
-  ditherNoiseShapingRow.classList.toggle('disabled', !is16Bit);
-}
-
-async function cleanupAudioContext() {
-  // Stop spectrogram
-  spectrogram.stop();
-  spectrogram.analyser = null;
-
-  // Destroy WaveSurfer first - it may hold references to AudioContext
-  destroyWaveSurfer();
-
-  // Stop any playing audio
-  if (playerState.isPlaying) {
-    stopAudio();
-  }
-
-  // Close existing AudioContext to prevent memory leaks
-  if (audioNodes.context && audioNodes.context.state !== 'closed') {
-    try {
-      await audioNodes.context.close();
-    } catch (e) {
-      console.error('Failed to close AudioContext:', e);
-      // Check if context is in bad state
-      if (audioNodes.context.state !== 'closed') {
-        showToast('Warning: Audio system may be unstable. Restart recommended.', 'error', 10000);
-      }
-    }
-    // Reset all audio nodes
-    Object.keys(audioNodes).forEach(key => {
-      audioNodes[key] = null;
-    });
-  }
-}
+// ============================================================================
+// Web Audio Playback Graph (Direct Output + Stereo Metering + Spectrogram)
+// ============================================================================
 
 function initAudioContext() {
   if (!audioNodes.context) {
@@ -242,30 +247,51 @@ function initAudioContext() {
   return audioNodes.context;
 }
 
+async function cleanupAudioContext() {
+  spectrogram.stop();
+  spectrogram.analyser = null;
+  destroyWaveSurfer();
+
+  if (playerState.isPlaying) {
+    stopAudio();
+  }
+
+  if (audioNodes.context && audioNodes.context.state !== 'closed') {
+    try {
+      await audioNodes.context.close();
+    } catch (e) {
+      console.error('Failed to close AudioContext:', e);
+      if (audioNodes.context.state !== 'closed') {
+        showToast('Warning: Audio system may be unstable. Reload recommended.', 'error', 10000);
+      }
+    }
+    Object.keys(audioNodes).forEach(key => {
+      audioNodes[key] = null;
+    });
+  }
+}
+
 function createAudioChain() {
   const ctx = initAudioContext();
 
-  // Create analysers for visualization (stereo metering)
+  // Main analyser for spectrogram + output path
   audioNodes.analyser = ctx.createAnalyser();
   audioNodes.analyser.fftSize = 2048;
-
-  // Connect spectrogram
   spectrogram.connect(audioNodes.analyser);
-  if (!spectrogramContainer.classList.contains('hidden')) {
+  if (spectrogramContainer && !spectrogramContainer.classList.contains('hidden')) {
     spectrogram.start();
   }
 
+  // Stereo peak metering analysers
   audioNodes.analyserL = ctx.createAnalyser();
   audioNodes.analyserL.fftSize = 2048;
   audioNodes.analyserR = ctx.createAnalyser();
   audioNodes.analyserR.fftSize = 2048;
   audioNodes.meterSplitter = ctx.createChannelSplitter(2);
-
-  // Static connections for stereo metering
   audioNodes.meterSplitter.connect(audioNodes.analyserL, 0);
   audioNodes.meterSplitter.connect(audioNodes.analyserR, 1);
 
-  // Direct path metering (bypass): keep a single up-mix node to avoid leaking nodes on each play
+  // Explicit 2-channel up-mix into meterSplitter so mono files still drive both L & R meters
   audioNodes.directMeterUpmix = ctx.createGain();
   audioNodes.directMeterUpmix.gain.value = 1.0;
   audioNodes.directMeterUpmix.channelCount = 2;
@@ -273,381 +299,64 @@ function createAudioChain() {
   audioNodes.directMeterUpmix.channelInterpretation = 'speakers';
   audioNodes.directMeterUpmix.connect(audioNodes.meterSplitter);
 
-  // Create nodes
-  audioNodes.inputGain = ctx.createGain();
-  audioNodes.inputGain.gain.value = 1.0; // 0dB default
   audioNodes.gain = ctx.createGain();
-  audioNodes.highpass = ctx.createBiquadFilter();
-  audioNodes.lowshelf = ctx.createBiquadFilter();
-  audioNodes.highshelf = ctx.createBiquadFilter();
-  audioNodes.midPeak = ctx.createBiquadFilter();
-  audioNodes.compressor = ctx.createDynamicsCompressor();
-  audioNodes.limiter = ctx.createDynamicsCompressor();
-
-  // 5-band EQ nodes
-  audioNodes.eqLow = ctx.createBiquadFilter();
-  audioNodes.eqLowMid = ctx.createBiquadFilter();
-  audioNodes.eqMid = ctx.createBiquadFilter();
-  audioNodes.eqHighMid = ctx.createBiquadFilter();
-  audioNodes.eqHigh = ctx.createBiquadFilter();
-
-  // Stereo width M/S processing nodes
-  // M/S encoding: Mid = (L+R)/2, Side = (L-R)/2
-  // Output: L' = Mid + Side*width, R' = Mid - Side*width
-  audioNodes.stereoSplitter = ctx.createChannelSplitter(2);
-  audioNodes.stereoMerger = ctx.createChannelMerger(2);
-  // For left output: midGainL adds mid, sideGainL adds side
-  audioNodes.midGainL = ctx.createGain();
-  audioNodes.midGainR = ctx.createGain();
-  audioNodes.sideGainL = ctx.createGain();
-  audioNodes.sideGainR = ctx.createGain();
-  // We need additional gains for the M/S matrix
-  audioNodes.lToMid = ctx.createGain();
-  audioNodes.rToMid = ctx.createGain();
-  audioNodes.lToSide = ctx.createGain();
-  audioNodes.rToSide = ctx.createGain();
-  audioNodes.midToL = ctx.createGain();
-  audioNodes.midToR = ctx.createGain();
-  audioNodes.sideToL = ctx.createGain();
-  audioNodes.sideToR = ctx.createGain();
-
-  // Configure EQ bands
-  audioNodes.eqLow.type = 'lowshelf';
-  audioNodes.eqLow.frequency.value = 80;
-
-  audioNodes.eqLowMid.type = 'peaking';
-  audioNodes.eqLowMid.frequency.value = 250;
-  audioNodes.eqLowMid.Q.value = 1;
-
-  audioNodes.eqMid.type = 'peaking';
-  audioNodes.eqMid.frequency.value = 1000;
-  audioNodes.eqMid.Q.value = 1;
-
-  audioNodes.eqHighMid.type = 'peaking';
-  audioNodes.eqHighMid.frequency.value = 4000;
-  audioNodes.eqHighMid.Q.value = 1;
-
-  audioNodes.eqHigh.type = 'highshelf';
-  audioNodes.eqHigh.frequency.value = 12000;
-
-  // Configure highpass (clean low end)
-  audioNodes.highpass.type = 'highpass';
-  audioNodes.highpass.frequency.value = 30;
-  audioNodes.highpass.Q.value = 0.7;
-
-  // Configure cut mud (250Hz cut)
-  audioNodes.lowshelf.type = 'peaking';
-  audioNodes.lowshelf.frequency.value = 250;
-  audioNodes.lowshelf.Q.value = 1.5;
-  audioNodes.lowshelf.gain.value = 0;
-
-  // Configure add air (12kHz boost)
-  audioNodes.highshelf.type = 'highshelf';
-  audioNodes.highshelf.frequency.value = 12000;
-  audioNodes.highshelf.gain.value = 0;
-
-  // Configure tame harshness (4-6kHz cut)
-  audioNodes.midPeak.type = 'peaking';
-  audioNodes.midPeak.frequency.value = 5000;
-  audioNodes.midPeak.Q.value = 2;
-  audioNodes.midPeak.gain.value = 0;
-
-  // Configure glue compressor
-  audioNodes.compressor.threshold.value = -18;
-  audioNodes.compressor.knee.value = 10;
-  audioNodes.compressor.ratio.value = 3;
-  audioNodes.compressor.attack.value = 0.02;
-  audioNodes.compressor.release.value = 0.25;
-
-  // Configure limiter
-  audioNodes.limiter.threshold.value = -1;
-  audioNodes.limiter.knee.value = 0;
-  // DynamicsCompressorNode.ratio nominal range is [1, 20].
-  // Use 20 for the strongest "brickwall-ish" behavior without browser clamping/warnings.
-  audioNodes.limiter.ratio.value = 20;
-  audioNodes.limiter.attack.value = 0.001; // Fast attack to catch peaks
-  audioNodes.limiter.release.value = 0.05;
-
-  // ============================================================================
-  // Static audio graph wiring (connect once)
-  //
-  // We only connect sources to either:
-  // - analyser (direct/bypass), or
-  // - inputGain (FX chain)
-  //
-  // This prevents duplicate connections when play/seek restarts.
-  // ============================================================================
-
-  // FX chain: inputGain -> filters -> EQ -> comp -> stereo width -> limiter
-  audioNodes.inputGain
-    .connect(audioNodes.highpass)
-    .connect(audioNodes.eqLow)
-    .connect(audioNodes.eqLowMid)
-    .connect(audioNodes.eqMid)
-    .connect(audioNodes.eqHighMid)
-    .connect(audioNodes.eqHigh)
-    .connect(audioNodes.lowshelf)
-    .connect(audioNodes.midPeak)
-    .connect(audioNodes.highshelf)
-    .connect(audioNodes.compressor)
-    .connect(audioNodes.stereoSplitter);
-
-  // M/S Stereo Width Processing
-  audioNodes.stereoSplitter.connect(audioNodes.lToMid, 0);
-  audioNodes.stereoSplitter.connect(audioNodes.lToSide, 0);
-  audioNodes.stereoSplitter.connect(audioNodes.rToMid, 1);
-  audioNodes.stereoSplitter.connect(audioNodes.rToSide, 1);
-
-  audioNodes.lToMid.connect(audioNodes.stereoMerger, 0, 0);
-  audioNodes.rToMid.connect(audioNodes.stereoMerger, 0, 0);
-  audioNodes.lToSide.connect(audioNodes.stereoMerger, 0, 1);
-  audioNodes.rToSide.connect(audioNodes.stereoMerger, 0, 1);
-
-  audioNodes.stereoMerger.connect(audioNodes.limiter);
-
-  // Metering: limiter always feeds the meter splitter (direct path feeds it via directMeterUpmix)
-  audioNodes.limiter.connect(audioNodes.meterSplitter);
-
-  // Output + spectrogram: analyser feeds output; limiter feeds analyser (FX on), direct source feeds analyser (bypass)
-  audioNodes.limiter.connect(audioNodes.analyser);
   audioNodes.analyser.connect(audioNodes.gain);
   audioNodes.gain.connect(ctx.destination);
-
-  // Apply current UI fader state to the newly created nodes (especially input gain)
-  updateInputGain();
-  updateAudioChain();
-  updateStereoWidth();
-  updateEQ();
 }
 
-/**
- * Set up audio buffer for real-time preview playback
- *
- * ARCHITECTURE NOTE:
- * - Effects (denoise, exciter, saturation, transient) are NOT applied here
- * - They are applied in the unified offline chain (renderOffline / updateOutputLufs)
- * - Real-time preview uses normalizedBuffer through simplified Web Audio chain
- * - This ensures export LUFS display matches actual export output
- */
-async function processEffects() {
-  if (!fileState.originalBuffer) return;
-
-  // Set fallback buffer for immediate UI access
-  // This will be replaced by cached buffer when render completes
-  audioNodes.buffer = fileState.normalizedBuffer || fileState.originalBuffer;
-
-  // Trigger cached buffer render (debounced)
-  // This renders the FULL DSP chain once, then:
-  // - Preview plays from cached buffer
-  // - LUFS meter reads from cached buffer
-  // - Export uses cached buffer
-  scheduleRenderToCache();
-
-  console.log('[Preview] Scheduled cache render with full DSP chain');
-}
-
-/**
- * Update the output LUFS display
- *
- * Reads from the cached render buffer LUFS value.
- * The actual rendering happens in scheduleRenderToCache().
- * This function just displays the cached value.
- */
-function updateOutputLufs() {
-  if (fileState.cachedRenderLufs !== null) {
-    updateLufsDisplay(fileState.cachedRenderLufs, false);
-  } else if (fileState.isRenderingCache) {
-    updateLufsDisplay(null, true);
-  } else if (!fileState.originalBuffer) {
-    updateLufsDisplay(null, false);
-  } else {
-    // No cache yet, trigger render
-    scheduleRenderToCache();
-  }
-}
-
-function applyLiveChainParams() {
-  // Highpass (clean low end)
-  audioNodes.highpass.frequency.value = (cleanLowEnd.checked && !playerState.isBypassed) ? 30 : 1;
-
-  // Cut Mud
-  audioNodes.lowshelf.gain.value = (cutMud.checked && !playerState.isBypassed) ? -3 : 0;
-
-  // Add Air (Exciter) - applied offline via processEffects()
-  // highshelf disabled - exciter processing is baked into cachedRenderBuffer
-  audioNodes.highshelf.gain.value = 0;
-
-  // midPeak filter (unused - harshness taming now handled by deharsh dynamic processor)
-  audioNodes.midPeak.gain.value = 0;
-
-  // Glue Compression
-  if (glueCompression.checked && !playerState.isBypassed) {
-    audioNodes.compressor.threshold.value = -18;
-    audioNodes.compressor.ratio.value = 3;
-  } else {
-    audioNodes.compressor.threshold.value = 0;
-    audioNodes.compressor.ratio.value = 1;
-  }
-
-  // Limiter
-  if (truePeakLimit.checked && !playerState.isBypassed) {
-    audioNodes.limiter.threshold.value = ceilingValueDb;
-    audioNodes.limiter.ratio.value = 20;
-    audioNodes.limiter.attack.value = 0.001;
-  } else {
-    audioNodes.limiter.threshold.value = 0;
-    audioNodes.limiter.ratio.value = 1;
-  }
-}
-
-function updateAudioChain({ scheduleCache = true } = {}) {
-  if (!audioNodes.context || !audioNodes.highpass) return;
-
-  applyLiveChainParams();
-
-  // Trigger cache render when settings change (not when merely toggling bypass)
-  // This ensures preview/meter/export all use the same rendered buffer.
-  if (scheduleCache && fileState.originalBuffer) {
-    scheduleRenderToCache();
-  }
-}
-
-function updateStereoWidth() {
-  if (!audioNodes.stereoSplitter) return;
-
-  const width = playerState.isBypassed ? 1.0 : parseInt(stereoWidthSlider.value) / 100;
-
-  // M/S Matrix coefficients
-  // Mid = (L + R) * 0.5
-  // Side = (L - R) * 0.5
-  // L' = Mid + Side * width = L*0.5 + R*0.5 + (L*0.5 - R*0.5)*width
-  //    = L*(0.5 + 0.5*width) + R*(0.5 - 0.5*width)
-  // R' = Mid - Side * width = L*0.5 + R*0.5 - (L*0.5 - R*0.5)*width
-  //    = L*(0.5 - 0.5*width) + R*(0.5 + 0.5*width)
-
-  const midCoef = 0.5;
-  const sideCoef = 0.5 * width;
-
-  // L' = L*(midCoef + sideCoef) + R*(midCoef - sideCoef)
-  // R' = L*(midCoef - sideCoef) + R*(midCoef + sideCoef)
-  audioNodes.lToMid.gain.value = midCoef + sideCoef;  // L contribution to L'
-  audioNodes.rToMid.gain.value = midCoef - sideCoef;  // R contribution to L'
-  audioNodes.lToSide.gain.value = midCoef - sideCoef; // L contribution to R'
-  audioNodes.rToSide.gain.value = midCoef + sideCoef; // R contribution to R'
-}
-
-function connectAudioChain(source) {
-  // Static graph is wired in createAudioChain().
-  // Here we only connect the source to the FX chain input.
-  source.connect(audioNodes.inputGain);
-}
-
-/**
- * Connect source directly to output (bypassing effects chain)
- * Used for FX bypass (original / level-matched preview)
- */
-function connectDirectToOutput(source) {
-  // Static graph is wired in createAudioChain().
-  // Direct path: source -> analyser -> gain -> destination
+function connectSourceToOutput(source) {
   source.connect(audioNodes.analyser);
-
-  // Metering path: up-mix to 2ch so meters don't freeze on mono sources
   if (audioNodes.directMeterUpmix) {
     source.connect(audioNodes.directMeterUpmix);
   }
 }
 
-function updateEQ() {
-  if (!audioNodes.eqLow) return;
+// ============================================================================
+// Cached Full-Chain Render (Export-Parity Preview)
+// ============================================================================
 
-  if (playerState.isBypassed) {
-    audioNodes.eqLow.gain.value = 0;
-    audioNodes.eqLowMid.gain.value = 0;
-    audioNodes.eqMid.gain.value = 0;
-    audioNodes.eqHighMid.gain.value = 0;
-    audioNodes.eqHigh.gain.value = 0;
-  } else {
-    audioNodes.eqLow.gain.value = eqValues.low;
-    audioNodes.eqLowMid.gain.value = eqValues.lowMid;
-    audioNodes.eqMid.gain.value = eqValues.mid;
-    audioNodes.eqHighMid.gain.value = eqValues.highMid;
-    audioNodes.eqHigh.gain.value = eqValues.high;
-  }
-}
-
-function updateInputGain() {
-  if (!audioNodes.inputGain) return;
-  const linear = Math.pow(10, inputGainValue / 20);
-  audioNodes.inputGain.gain.setValueAtTime(linear, audioNodes.context?.currentTime || 0);
-}
-
-// Fader initialization moved to ./ui/controls.js
-// Use initFaders() with callbacks from the imported module
-
-// Offline render/encoding (renderOffline, renderToAudioBuffer, encodeWAVAsync)
-// live in ./ui/renderer.js and ./ui/encoder.js
-
-// Debounce timer for cache render
 let cacheRenderTimeout = null;
 let cacheRenderQueued = false;
-const CACHE_RENDER_DEBOUNCE_MS = 500;
+const CACHE_RENDER_DEBOUNCE_MS = 400;
 
-// getCurrentSettings imported from ./ui/controls.js
-
-/**
- * Schedule a render to the cache buffer (debounced)
- * This is called whenever settings change
- */
 function scheduleRenderToCache() {
-  // Clear any pending render
+  if (!fileState.originalBuffer) return;
+
   if (cacheRenderTimeout) {
     clearTimeout(cacheRenderTimeout);
   }
 
-  // Increment version to invalidate any in-progress render
   fileState.cacheRenderVersion++;
   const thisVersion = fileState.cacheRenderVersion;
 
-  // Show "rendering..." indicator
   if (outputLufsDisplay) {
     outputLufsDisplay.textContent = '... LUFS';
   }
 
-  // Debounce the actual render
   cacheRenderTimeout = setTimeout(async () => {
     cacheRenderTimeout = null;
     if (!fileState.originalBuffer) return;
     if (fileState.isRenderingCache) {
-      // Already rendering; remember to run one more pass when it completes.
       cacheRenderQueued = true;
       return;
     }
 
     cacheRenderQueued = false;
     fileState.isRenderingCache = true;
-    console.log('[Cache] Starting render, version:', thisVersion);
 
     try {
       const settings = getCurrentSettings();
-
-      // Try to use DSP worker for off-main-thread processing
+      const settingsKey = getDspSettingsKey(settings);
       const dspWorker = getDSPWorker();
       let buffer, lufs;
 
       if (dspWorker && dspWorker.isReady) {
         try {
-          // Use worker - doesn't freeze UI
-          console.log('[Cache] Using DSP worker for render');
-          // Use ORIGINAL buffer as input - normalization happens once at the END of the chain
-          // Using normalized buffer causes double-normalization which crushes dynamics
-          const inputBuffer = fileState.originalBuffer;
           const result = await dspWorker.renderFullChain(
-            inputBuffer,
+            fileState.originalBuffer,
             settings,
-            // Build a master-preview buffer that matches export (includes final limiter).
             'export',
-            (progress, status) => {
-              // Show progress in LUFS display
+            (progress) => {
               const percent = Math.round(progress * 100);
               if (outputLufsDisplay && progress < 1) {
                 outputLufsDisplay.textContent = `${percent}%`;
@@ -657,58 +366,50 @@ function scheduleRenderToCache() {
           buffer = result.audioBuffer;
           lufs = result.lufs;
         } catch (workerErr) {
-          // Worker can fail in some environments; fall back to main thread so FX preview still works.
-          console.warn('[Cache] Worker render failed, falling back to main thread render:', workerErr);
+          console.warn('[Cache] Worker render failed, falling back to main thread:', workerErr);
           const result = await renderToAudioBuffer(fileState.originalBuffer, settings, 'export');
           buffer = result.buffer;
           lufs = result.lufs;
         }
       } else {
-        // Fallback to main thread rendering
-        console.log('[Cache] Falling back to main thread render');
         const result = await renderToAudioBuffer(fileState.originalBuffer, settings, 'export');
         buffer = result.buffer;
         lufs = result.lufs;
       }
 
-      // Only update cache if this is still the latest version
       if (thisVersion === fileState.cacheRenderVersion) {
         fileState.cachedRenderBuffer = buffer;
         fileState.cachedRenderLufs = lufs;
+        fileState.cachedRenderSettingsKey = settingsKey;
 
-        // Update LUFS display
         if (outputLufsDisplay) {
           outputLufsDisplay.textContent = `${lufs.toFixed(1)} LUFS`;
         }
 
-        // Update the playback buffer if not currently playing
         if (!playerState.isPlaying) {
           audioNodes.buffer = buffer;
         }
 
-        // Enable playback now that cache is ready
+        // Keep waveform synced with mastered audio automatically when FX is ON
+        if (!playerState.isBypassed) {
+          updateWaveformBuffer(buffer);
+        }
+
         playBtn.disabled = false;
         stopBtn.disabled = false;
 
-        console.log('[Cache] Render complete, version:', thisVersion, 'LUFS:', lufs.toFixed(1));
-
-        // If we're actively previewing FX, hot-swap to the new master-preview buffer.
-        // This keeps meters/audio in sync with the full chain (including final limiter)
-        // after any setting change.
+        // Hot-swap active playback to the newly rendered master buffer
         if (playerState.isPlaying && !playerState.isBypassed && audioNodes.context) {
           const currentTime = audioNodes.context.currentTime - playerState.startTime;
           playerState.pauseTime = Math.max(0, Math.min(currentTime, buffer.duration - 0.001));
           playAudio();
         }
-      } else {
-        console.log('[Cache] Render discarded (outdated version:', thisVersion, 'current:', fileState.cacheRenderVersion, ')');
       }
     } catch (err) {
       console.error('[Cache] Render error:', err);
       if (outputLufsDisplay) {
         outputLufsDisplay.textContent = '-- LUFS';
       }
-      // Still enable playback on error so user isn't stuck
       playBtn.disabled = false;
       stopBtn.disabled = false;
     } finally {
@@ -721,247 +422,87 @@ function scheduleRenderToCache() {
   }, CACHE_RENDER_DEBOUNCE_MS);
 }
 
+/**
+ * Lazily build the loudness-normalized bypass buffer only when Lvl Match is enabled.
+ * Keeps file loading fast and avoids blocking the main thread when Lvl Match is OFF.
+ */
+let normalizingPromise = null;
+async function ensureNormalizedBuffer() {
+  if (!fileState.originalBuffer) return null;
+  if (fileState.normalizedBuffer && fileState.normalizedTargetLufs === targetLufsDb) {
+    return fileState.normalizedBuffer;
+  }
+  if (normalizingPromise) return normalizingPromise;
+
+  const target = targetLufsDb;
+  normalizingPromise = (async () => {
+    try {
+      const dspWorker = getDSPWorker();
+      if (dspWorker && dspWorker.isReady) {
+        const res = await dspWorker.normalize(fileState.originalBuffer, target, -1);
+        fileState.normalizedBuffer = res.audioBuffer;
+      } else {
+        fileState.normalizedBuffer = normalizeToLUFS(fileState.originalBuffer, target);
+      }
+      fileState.normalizedTargetLufs = target;
+      return fileState.normalizedBuffer;
+    } catch (err) {
+      console.warn('[Level Match] Normalization failed, using original buffer:', err);
+      return fileState.originalBuffer;
+    } finally {
+      normalizingPromise = null;
+    }
+  })();
+
+  return normalizingPromise;
+}
+
 // ============================================================================
-// Level Meter (wrappers for ./ui/meters.js)
+// Audio Playback & Seeking
 // ============================================================================
 
-/**
- * Start level meter with current audio context
- */
+function getActivePlaybackBuffer() {
+  if (playerState.isBypassed) {
+    if (levelMatchBtn?.checked && fileState.normalizedBuffer) {
+      return fileState.normalizedBuffer;
+    }
+    return fileState.originalBuffer;
+  }
+  return fileState.cachedRenderBuffer || fileState.originalBuffer;
+}
+
 function startMeterAnimation() {
   startMeter(audioNodes.analyserL, audioNodes.analyserR, () => playerState.isPlaying);
 }
 
-/**
- * Stop level meter animation
- */
 function stopMeterAnimation() {
   stopMeter();
 }
 
-// WaveSurfer functions (initWaveSurfer, updateWaveSurferProgress, etc.)
-// moved to ./ui/waveform.js
-
-// ============================================================================
-// EQ Preset Event Listeners - setup moved to initialization via setupEQPresets()
-// ============================================================================
-
-// ============================================================================
-// Audio File Loading
-// ============================================================================
-
-// Loading modal elements
-const loadingModal = document.getElementById('loadingModal');
-const loadingText = document.getElementById('loadingText');
-const loadingProgressBar = document.getElementById('loadingProgressBar');
-const loadingPercent = document.getElementById('loadingPercent');
-const modalCancelBtn = document.getElementById('modalCancelBtn');
-
-function showLoadingModal(text, percent, showCancel = false) {
-  const numericPercent = Number(percent);
-  const clamped = Number.isFinite(numericPercent) ? Math.max(0, Math.min(100, numericPercent)) : 0;
-  const displayPercent = Math.round(clamped);
-
-  console.log('[Modal] Show:', text, `${displayPercent}%`);
-  loadingModal.classList.remove('hidden');
-  loadingText.textContent = text;
-  loadingProgressBar.style.width = `${displayPercent}%`;
-  loadingPercent.textContent = `${displayPercent}%`;
-  modalCancelBtn.classList.toggle('hidden', !showCancel);
-}
-
-function hideLoadingModal() {
-  console.log('[Modal] Hide');
-  loadingModal.classList.add('hidden');
-  modalCancelBtn.classList.add('hidden');
-}
-
-// Consolidated cancel handler to prevent race conditions
-async function cancelProcessing() {
-  if (!isProcessing || processingCancelled) return;
-
-  processingCancelled = true;
-  // Disable buttons to prevent multiple cancel clicks
-  modalCancelBtn.disabled = true;
-  cancelBtn.disabled = true;
-  showLoadingModal('Cancelling...', 0, false);
-
-  // Wait for processing to actually complete before allowing new operations
-  if (processingPromise) {
-    try {
-      await processingPromise;
-    } catch (e) {
-      // Ignore cancellation error - expected
-    }
-  }
-}
-
-modalCancelBtn.addEventListener('click', cancelProcessing);
-
-async function loadAudioFile(file) {
-  const ctx = initAudioContext();
-
-  showLoadingModal('Loading audio...', 5);
-
-  try {
-    // Read file data from browser File object
-    const arrayBuffer = await file.arrayBuffer();
-
-    // Create blob from original file data immediately (for WaveSurfer)
-    const originalBlob = new Blob([arrayBuffer], { type: file.type || 'audio/mpeg' });
-
-    showLoadingModal('Decoding audio...', 20);
-
-    // Decode audio using browser's native decoder (supports MP3, WAV, FLAC, AAC, M4A, MP4)
-    let decodedBuffer;
-    try {
-      decodedBuffer = await ctx.decodeAudioData(arrayBuffer);
-    } catch (decodeError) {
-      throw new Error(`Cannot decode audio file. Format may be unsupported or file is corrupted.`);
-    }
-
-    // Detect and remove DC offset
-    showLoadingModal('Checking DC offset...', 25);
-    const dcInfo = detectDCOffsetBuffer(decodedBuffer);
-    const dcSeverity = getDCOffsetSeverity(dcInfo.average.percent);
-
-    if (dcInfo.significant) {
-      console.log(`[DC Offset] Detected: ${dcInfo.average.percent.toFixed(4)}% (${dcSeverity})`);
-      // Remove DC offset from the buffer
-      for (let ch = 0; ch < decodedBuffer.numberOfChannels; ch++) {
-        const channelData = decodedBuffer.getChannelData(ch);
-        removeDCOffset(channelData);
+function startSeekTimer(playbackBuffer) {
+  clearInterval(playerState.seekUpdateInterval);
+  playerState.seekUpdateInterval = setInterval(() => {
+    if (playerState.isPlaying && playbackBuffer && !playerState.isSeeking) {
+      const currentTime = audioNodes.context.currentTime - playerState.startTime;
+      if (currentTime >= playbackBuffer.duration) {
+        stopAudio();
+        stopMeterAnimation();
+        playerState.pauseTime = 0;
+        seekBar.value = 0;
+        currentTimeEl.textContent = '0:00';
+      } else {
+        seekBar.value = currentTime;
+        currentTimeEl.textContent = formatTime(currentTime);
+        updateWaveSurferProgress(currentTime, playbackBuffer.duration);
       }
-      fileState.dcOffset = {
-        percent: dcInfo.average.percent,
-        severity: dcSeverity,
-        removed: true
-      };
-      console.log('[DC Offset] Removed');
-    } else {
-      fileState.dcOffset = {
-        percent: dcInfo.average.percent,
-        severity: dcSeverity,
-        removed: false
-      };
     }
-
-    fileState.originalBuffer = decodedBuffer;
-
-    // Clear cached render buffer (will be rebuilt when settings change)
-    fileState.cachedRenderBuffer = null;
-    fileState.cachedRenderLufs = null;
-    fileState.cacheRenderVersion++;
-
-    // Show measuring phase with intermediate progress updates
-    showLoadingModal('Measuring loudness...', 35);
-
-    // Small delay to allow UI to update before CPU-intensive LUFS measurement
-    await new Promise(resolve => setTimeout(resolve, 10));
-
-    showLoadingModal('Analyzing audio levels...', 50);
-
-    // Measure original LUFS and true peak BEFORE normalization
-    const originalLufs = measureLUFS(decodedBuffer);
-    const originalTruePeak = findTruePeak(decodedBuffer);
-    fileState.originalLufs = originalLufs;
-    fileState.originalTruePeak = originalTruePeak;
-    fileState.originalSampleRate = decodedBuffer.sampleRate;
-
-    // Normalize to target LUFS using pure JavaScript
-    const normalizedBuffer = normalizeToLUFS(decodedBuffer, targetLufsDb);
-
-    showLoadingModal('Applying normalization...', 70);
-
-    // Small delay for UI feedback
-    await new Promise(resolve => setTimeout(resolve, 10));
-
-    showLoadingModal('Preparing audio...', 85);
-
-    // Store normalized buffer
-    fileState.normalizedBuffer = normalizedBuffer;
-
-    // Apply effects (denoise, exciter) if enabled
-    await processEffects();
-
-    createAudioChain();
-
-    // Update duration display
-    const duration = audioNodes.buffer.duration;
-    durationEl.textContent = formatTime(duration);
-    seekBar.max = duration;
-
-    // Initialize waveform display with original file blob
-    initWaveSurfer(audioNodes.buffer, originalBlob, {
-      onSeek: (time) => {
-        seekBar.value = time;
-        currentTimeEl.textContent = formatTime(time);
-        seekTo(time);
-      },
-      getBuffer: () => audioNodes.buffer
-    });
-
-    // Keep play button disabled until cache render completes
-    // processBtn can be enabled now
-    processBtn.disabled = false;
-
-    // Show live indicators
-    document.body.classList.add('audio-loaded');
-
-    // Cache render now runs in the background; loading flow is complete here.
-    hideLoadingModal();
-
-    return true;
-  } catch (error) {
-    console.error('Error loading audio:', error);
-    hideLoadingModal();
-    showToast(`Error: ${error.message}`, 'error');
-    return false;
-  }
+  }, 100);
 }
-
-// ============================================================================
-// Audio Playback
-// ============================================================================
 
 function playAudio() {
   if (!audioNodes.context) return;
 
-  // Choose playback buffer based on bypass state:
-  // - Bypassed (FX OFF): Use original/normalized buffer (unprocessed)
-  // - Not bypassed (FX ON): Use cached processed buffer if available
-  let playbackBuffer;
-  let useDirectOutput = false;
-
-  if (playerState.isBypassed) {
-    // Bypass: check Level Match setting
-    const levelMatch = document.getElementById('levelMatchBtn').checked;
-
-    if (levelMatch) {
-      // Level Match ON: use normalized buffer (approx volume match)
-      playbackBuffer = fileState.normalizedBuffer || fileState.originalBuffer;
-      console.log('[Playback] Bypass ON (Level Matched) - using normalizedBuffer');
-    } else {
-      // Level Match OFF: use original raw buffer (true bypass)
-      playbackBuffer = fileState.originalBuffer;
-      console.log('[Playback] Bypass ON (True Bypass) - using originalBuffer');
-    }
-
-    useDirectOutput = true; // Skip effects chain entirely
-  } else {
-    // FX ON: play cached processed buffer if available
-    if (fileState.cachedRenderBuffer) {
-      playbackBuffer = fileState.cachedRenderBuffer;
-      useDirectOutput = true; // Cached buffer is full chain (includes final limiter) - do NOT run through live chain.
-      console.log('[Playback] FX ON - using cachedRenderBuffer (Full Chain)');
-    } else {
-      // Fallback to normalized buffer through effects chain
-      playbackBuffer = fileState.normalizedBuffer || audioNodes.buffer;
-      useDirectOutput = false; // Use live effects chain
-      console.log('[Playback] FX ON - NO cached buffer, falling back to full live chain');
-    }
-  }
-
+  const playbackBuffer = getActivePlaybackBuffer();
   if (!playbackBuffer) return;
 
   try {
@@ -973,13 +514,7 @@ function playAudio() {
 
     audioNodes.source = audioNodes.context.createBufferSource();
     audioNodes.source.buffer = playbackBuffer;
-
-    // Bypass uses direct output; FX ON routes through the live WebAudio chain
-    if (useDirectOutput) {
-      connectDirectToOutput(audioNodes.source);
-    } else {
-      connectAudioChain(audioNodes.source);
-    }
+    connectSourceToOutput(audioNodes.source);
 
     audioNodes.source.onended = () => {
       if (playerState.isPlaying) {
@@ -990,29 +525,13 @@ function playAudio() {
       }
     };
 
-    const offset = playerState.pauseTime;
+    const offset = Math.max(0, Math.min(playerState.pauseTime, playbackBuffer.duration - 0.001));
     playerState.startTime = audioNodes.context.currentTime - offset;
     audioNodes.source.start(0, offset);
     playerState.isPlaying = true;
     updatePlayPauseIcon(true);
     startMeterAnimation();
-
-    clearInterval(playerState.seekUpdateInterval);
-    playerState.seekUpdateInterval = setInterval(() => {
-      if (playerState.isPlaying && playbackBuffer && !playerState.isSeeking) {
-        const currentTime = audioNodes.context.currentTime - playerState.startTime;
-        if (currentTime >= playbackBuffer.duration) {
-          stopAudio();
-          playerState.pauseTime = 0;
-          seekBar.value = 0;
-          currentTimeEl.textContent = '0:00';
-        } else {
-          seekBar.value = currentTime;
-          currentTimeEl.textContent = formatTime(currentTime);
-          updateWaveSurferProgress(currentTime, playbackBuffer.duration);
-        }
-      }
-    }, 100);
+    startSeekTimer(playbackBuffer);
   } catch (err) {
     console.error('[Playback] Error in playAudio:', err);
     showToast(`Playback error: ${err.message}`, 'error');
@@ -1022,7 +541,6 @@ function playAudio() {
 
 function pauseAudio() {
   if (!playerState.isPlaying) return;
-
   playerState.pauseTime = audioNodes.context.currentTime - playerState.startTime;
   stopAudio();
   stopMeterAnimation();
@@ -1030,181 +548,162 @@ function pauseAudio() {
 
 function stopAudio() {
   if (audioNodes.source) {
-    // IMPORTANT: Clear the onended handler before stopping, otherwise a late
-    // onended from the previous source can flip isPlaying=false and freeze the
-    // meter/scrubber after we restart playback (e.g. when toggling FX bypass).
+    // Clear onended before stopping so a late event can't clobber restarted playback
     const oldSource = audioNodes.source;
     audioNodes.source = null;
-
-    try { oldSource.onended = null; } catch (e) { }
-    try { oldSource.stop(); } catch (e) { }
-    try { oldSource.disconnect(); } catch (e) { }
+    try { oldSource.onended = null; } catch (e) { /* ignore */ }
+    try { oldSource.stop(); } catch (e) { /* ignore */ }
+    try { oldSource.disconnect(); } catch (e) { /* ignore */ }
   }
   playerState.isPlaying = false;
   updatePlayPauseIcon(false);
   clearInterval(playerState.seekUpdateInterval);
 }
 
+function stopAndResetPlayback() {
+  stopAudio();
+  stopMeterAnimation();
+  playerState.pauseTime = 0;
+  seekBar.value = 0;
+  currentTimeEl.textContent = '0:00';
+  if (audioNodes.buffer?.duration) {
+    updateWaveSurferProgress(0, audioNodes.buffer.duration);
+  }
+}
+
 function seekTo(time) {
-  // Prevent race condition from rapid seeks
   if (playerState.isSeeking) return;
   playerState.isSeeking = true;
-
   playerState.pauseTime = time;
 
   if (playerState.isPlaying) {
-    if (audioNodes.source) {
-      try {
-        // Clear reference first to prevent race conditions
-        const oldSource = audioNodes.source;
-        audioNodes.source = null;
-        // Clear onended before stopping to prevent it from setting isPlaying = false
-        oldSource.onended = null;
-        oldSource.stop();
-        oldSource.disconnect();
-      } catch (e) { }
-    }
-    clearInterval(playerState.seekUpdateInterval);
-
-    // Select correct buffer based on bypass state (same logic as playAudio)
-    let playbackBuffer;
-    let useDirectOutput = false;
-
-    if (playerState.isBypassed) {
-      // Bypass: respect Level Match (same as playAudio)
-      const levelMatch = document.getElementById('levelMatchBtn')?.checked;
-      if (levelMatch) {
-        playbackBuffer = fileState.normalizedBuffer || fileState.originalBuffer;
-      } else {
-        playbackBuffer = fileState.originalBuffer;
-      }
-      useDirectOutput = true;
-    } else {
-      if (fileState.cachedRenderBuffer) {
-        playbackBuffer = fileState.cachedRenderBuffer;
-        // Cached buffer is full chain (includes final limiter) - do NOT run through live chain.
-        useDirectOutput = true;
-      } else {
-        playbackBuffer = fileState.normalizedBuffer || audioNodes.buffer;
-        useDirectOutput = false;
-      }
-    }
-
-    audioNodes.source = audioNodes.context.createBufferSource();
-    audioNodes.source.buffer = playbackBuffer;
-
-    if (useDirectOutput) {
-      connectDirectToOutput(audioNodes.source);
-    } else {
-      connectAudioChain(audioNodes.source);
-    }
-
-    audioNodes.source.onended = () => {
-      if (playerState.isPlaying) {
-        playerState.isPlaying = false;
-        updatePlayPauseIcon(false);
-        clearInterval(playerState.seekUpdateInterval);
-      }
-    };
-
-    playerState.startTime = audioNodes.context.currentTime - time;
-    audioNodes.source.start(0, time);
-
-    playerState.seekUpdateInterval = setInterval(() => {
-      if (playerState.isPlaying && playbackBuffer && !playerState.isSeeking) {
-        const currentTime = audioNodes.context.currentTime - playerState.startTime;
-        if (currentTime >= playbackBuffer.duration) {
-          stopAudio();
-          playerState.pauseTime = 0;
-          seekBar.value = 0;
-          currentTimeEl.textContent = '0:00';
-        } else {
-          seekBar.value = currentTime;
-          currentTimeEl.textContent = formatTime(currentTime);
-          updateWaveSurferProgress(currentTime, playbackBuffer.duration);
-        }
-      }
-    }, 100);
+    playAudio();
   } else {
     currentTimeEl.textContent = formatTime(time);
     updateWaveSurferProgress(time, audioNodes.buffer?.duration);
   }
 
-  // Release seek lock after a brief delay to allow audio to stabilize
-  // Clear any existing timeout to prevent premature unlock from rapid seeks
-  if (playerState.seekTimeout) {
-    clearTimeout(playerState.seekTimeout);
-  }
+  if (playerState.seekTimeout) clearTimeout(playerState.seekTimeout);
   playerState.seekTimeout = setTimeout(() => {
     playerState.isSeeking = false;
     playerState.seekTimeout = null;
   }, 50);
 }
 
-// formatTime imported from ./ui/transport.js
-
 // ============================================================================
-// File Selection (Browser)
+// Audio File Loading
 // ============================================================================
 
-// Open file picker when button clicked
-selectFileBtn.addEventListener('click', () => {
-  fileInput.click();
-});
+async function loadAudioFile(file) {
+  const ctx = initAudioContext();
+  showLoadingModal('Loading audio...', 10);
 
-changeFileBtn.addEventListener('click', () => {
-  stopAudio();
-  playerState.pauseTime = 0;
-  fileInput.click();
-});
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+    const originalBlob = new Blob([arrayBuffer], { type: file.type || 'audio/mpeg' });
 
-// Handle file input change
-fileInput.addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  if (file) {
-    await loadFile(file);
+    showLoadingModal('Decoding audio...', 35);
+    let decodedBuffer;
+    try {
+      decodedBuffer = await ctx.decodeAudioData(arrayBuffer);
+    } catch (decodeError) {
+      throw new Error('Cannot decode audio file. Format may be unsupported or file is corrupted.');
+    }
+
+    // Detect and remove DC offset
+    showLoadingModal('Checking DC offset...', 55);
+    const dcInfo = detectDCOffsetBuffer(decodedBuffer);
+    const dcSeverity = getDCOffsetSeverity(dcInfo.average.percent);
+
+    if (dcInfo.significant) {
+      for (let ch = 0; ch < decodedBuffer.numberOfChannels; ch++) {
+        removeDCOffset(decodedBuffer.getChannelData(ch));
+      }
+      fileState.dcOffset = { percent: dcInfo.average.percent, severity: dcSeverity, removed: true };
+    } else {
+      fileState.dcOffset = { percent: dcInfo.average.percent, severity: dcSeverity, removed: false };
+    }
+
+    fileState.originalBuffer = decodedBuffer;
+    fileState.normalizedBuffer = null;
+    fileState.normalizedTargetLufs = null;
+    fileState.cachedRenderBuffer = null;
+    fileState.cachedRenderLufs = null;
+    fileState.cachedRenderSettingsKey = null;
+    fileState.cacheRenderVersion++;
+    audioNodes.buffer = decodedBuffer;
+
+    showLoadingModal('Analyzing levels...', 75);
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    fileState.originalLufs = measureLUFS(decodedBuffer);
+    fileState.originalTruePeak = findTruePeak(decodedBuffer);
+    fileState.originalSampleRate = decodedBuffer.sampleRate;
+
+    createAudioChain();
+
+    // Update duration display
+    const duration = decodedBuffer.duration;
+    durationEl.textContent = formatTime(duration);
+    seekBar.max = duration;
+
+    // Initialize waveform with original file blob (auto-updates once cache render completes)
+    initWaveSurfer(decodedBuffer, originalBlob, {
+      onSeek: (time) => {
+        seekBar.value = time;
+        currentTimeEl.textContent = formatTime(time);
+        seekTo(time);
+      },
+      getBuffer: () => getActivePlaybackBuffer() || audioNodes.buffer
+    });
+
+    // Enable export right away; Play unlocks as soon as the first master preview finishes
+    playBtn.disabled = true;
+    stopBtn.disabled = true;
+    processBtn.disabled = false;
+    document.body.classList.add('audio-loaded');
+
+    // Kick off a single background master render (and lazy level-match only if checked)
+    scheduleRenderToCache();
+    if (levelMatchBtn?.checked) {
+      ensureNormalizedBuffer();
+    }
+
+    hideLoadingModal();
+    return true;
+  } catch (error) {
+    console.error('Error loading audio:', error);
+    hideLoadingModal();
+    showToast(`Error: ${error.message}`, 'error');
+    return false;
   }
-  // Reset input so same file can be selected again
-  fileInput.value = '';
-});
+}
 
 async function loadFile(file) {
-  // Prevent loading while export is in progress
   if (isProcessing) {
     showToast('Cannot load file while processing', 'error');
     return false;
   }
 
   try {
-    // Cleanup previous AudioContext to prevent memory leaks
     await cleanupAudioContext();
 
-    // Store file reference for browser
     currentFile = file;
     fileState.selectedFilePath = file.name;
 
-    // Load into Web Audio first to get metadata
     const loaded = await loadAudioFile(file);
-
-    if (loaded && audioNodes.buffer) {
-      // Get file info from the decoded audio buffer
+    if (loaded && fileState.originalBuffer) {
       const name = file.name.substring(0, 100);
       const ext = name.split('.').pop().toUpperCase();
       const sampleRateKHz = (fileState.originalSampleRate / 1000).toFixed(1);
-      const duration = formatTime(audioNodes.buffer.duration);
-      const lufs = fileState.originalLufs !== undefined ? fileState.originalLufs.toFixed(1) : '--';
-      const truePeak = fileState.originalTruePeak !== undefined ? fileState.originalTruePeak.toFixed(1) : '--';
-
-      // Estimate bitrate from file size (for compressed formats)
-      const fileSizeBytes = file.size;
-      const durationSecs = audioNodes.buffer.duration;
-      const estimatedBitrate = Math.round((fileSizeBytes * 8) / (durationSecs * 1000)); // kbps
+      const duration = formatTime(fileState.originalBuffer.duration);
+      const lufs = Number.isFinite(fileState.originalLufs) ? fileState.originalLufs.toFixed(1) : '--';
+      const truePeak = Number.isFinite(fileState.originalTruePeak) ? fileState.originalTruePeak.toFixed(1) : '--';
+      const estimatedBitrate = Math.round((file.size * 8) / (fileState.originalBuffer.duration * 1000));
 
       fileName.textContent = name;
-      // Format: {type} • {bitrate} • {sample-rate} • {LUFS} • {dBTP} • {length}
       fileMeta.textContent = `${ext} • ${estimatedBitrate}kbps • ${sampleRateKHz}kHz • ${lufs} LUFS • ${truePeak} dBTP • ${duration}`;
 
-      // Show DC offset badge if DC offset was removed
       if (dcOffsetBadge) {
         if (fileState.dcOffset?.removed) {
           dcOffsetBadge.classList.remove('hidden');
@@ -1216,13 +715,6 @@ async function loadFile(file) {
 
       fileZoneContent.classList.add('hidden');
       fileLoaded.classList.remove('hidden');
-
-      // Re-apply current UI settings to the new audio nodes
-      updateInputGain();
-      updateEQ();
-      updateStereoWidth();
-      updateAudioChain();
-
       updateChecklist();
       return true;
     }
@@ -1234,7 +726,22 @@ async function loadFile(file) {
   }
 }
 
-// Drag and drop
+// File selection & Drag-and-drop
+selectFileBtn.addEventListener('click', () => fileInput.click());
+
+changeFileBtn.addEventListener('click', () => {
+  stopAudio();
+  stopMeterAnimation();
+  playerState.pauseTime = 0;
+  fileInput.click();
+});
+
+fileInput.addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (file) await loadFile(file);
+  fileInput.value = '';
+});
+
 dropZone.addEventListener('dragover', (e) => {
   e.preventDefault();
   dropZone.classList.add('drag-over');
@@ -1247,17 +754,17 @@ dropZone.addEventListener('dragleave', () => {
 dropZone.addEventListener('drop', async (e) => {
   e.preventDefault();
   dropZone.classList.remove('drag-over');
-
   const file = e.dataTransfer.files[0];
   if (file && /\.(mp3|wav|flac|aac|m4a|mp4)$/i.test(file.name)) {
     stopAudio();
+    stopMeterAnimation();
     playerState.pauseTime = 0;
-    await loadFile(file); // Pass File object directly in browser
+    await loadFile(file);
   }
 });
 
 // ============================================================================
-// Player Controls
+// Transport Controls & Keyboard Shortcuts
 // ============================================================================
 
 playBtn.addEventListener('click', () => {
@@ -1268,22 +775,13 @@ playBtn.addEventListener('click', () => {
   }
 });
 
-stopBtn.addEventListener('click', () => {
-  stopAudio();
-  stopMeter();
-  playerState.pauseTime = 0;
-  seekBar.value = 0;
-  currentTimeEl.textContent = '0:00';
-});
+stopBtn.addEventListener('click', stopAndResetPlayback);
 
-// Seek bar is hidden - wavesurfer handles interaction
-// This is kept for programmatic updates only
 seekBar.addEventListener('input', () => {
-  const time = parseFloat(seekBar.value);
-  currentTimeEl.textContent = formatTime(time);
+  currentTimeEl.textContent = formatTime(parseFloat(seekBar.value));
 });
 
-bypassBtn.addEventListener('click', () => {
+bypassBtn.addEventListener('click', async () => {
   playerState.isBypassed = !playerState.isBypassed;
   const bypassLabel = bypassBtn.querySelector('.bypass-label');
   if (bypassLabel) {
@@ -1291,41 +789,85 @@ bypassBtn.addEventListener('click', () => {
   }
   bypassBtn.classList.toggle('active', playerState.isBypassed);
 
-  console.log('[Bypass] Toggled to:', playerState.isBypassed ? 'OFF (original)' : 'FX ON (processed)');
-  console.log('[Bypass] cachedRenderBuffer exists:', !!fileState.cachedRenderBuffer);
-  console.log('[Bypass] isPlaying:', playerState.isPlaying);
-
-  // Ensure live node params reflect bypass state (without triggering expensive cache re-render)
-  updateEQ();
-  updateStereoWidth();
-  updateAudioChain({ scheduleCache: false });
-
-  // Update waveform display to show original or processed
   if (playerState.isBypassed) {
-    // Show original waveform (from the original file blob, not a converted AudioBuffer)
-    showOriginalWaveform();
-  } else {
-    // Show processed waveform (if cached buffer exists)
-    if (fileState.cachedRenderBuffer) {
-      updateWaveformBuffer(fileState.cachedRenderBuffer);
+    if (levelMatchBtn?.checked && !fileState.normalizedBuffer) {
+      await ensureNormalizedBuffer();
     }
+    showOriginalWaveform();
+  } else if (fileState.cachedRenderBuffer) {
+    updateWaveformBuffer(fileState.cachedRenderBuffer);
   }
 
-  // If playing, restart playback to switch buffers (original vs processed)
   if (playerState.isPlaying) {
-    console.log('[Bypass] Restarting playback to switch buffer');
-    const currentTime = audioNodes.context.currentTime - playerState.startTime;
-    playerState.pauseTime = currentTime;
-    playAudio(); // This will use the correct buffer based on isBypassed
+    playerState.pauseTime = audioNodes.context.currentTime - playerState.startTime;
+    playAudio();
+  }
+});
+
+levelMatchBtn.addEventListener('change', async () => {
+  if (levelMatchBtn.checked && fileState.originalBuffer) {
+    await ensureNormalizedBuffer();
+  }
+  if (playerState.isBypassed && playerState.isPlaying) {
+    playerState.pauseTime = audioNodes.context.currentTime - playerState.startTime;
+    playAudio();
+  }
+});
+
+// Keyboard shortcuts: Space (Play/Pause), S (Stop), B (FX Bypass A/B)
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!fileState.originalBuffer || isProcessing) return;
+
+  const target = e.target;
+  const tag = target?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+    return;
+  }
+
+  if (e.code === 'Space') {
+    // Let focused buttons handle Space natively without double-firing
+    if (tag === 'BUTTON') return;
+    if (playBtn.disabled) return;
+    e.preventDefault();
+    if (playerState.isPlaying) {
+      pauseAudio();
+    } else {
+      playAudio();
+    }
+  } else if (e.code === 'KeyS') {
+    if (stopBtn.disabled) return;
+    e.preventDefault();
+    stopAndResetPlayback();
+  } else if (e.code === 'KeyB') {
+    e.preventDefault();
+    bypassBtn.click();
   }
 });
 
 // ============================================================================
-// Export/Processing (Browser Download)
+// Export / WAV Download (Reuses Fresh Cached Master When Available)
 // ============================================================================
 
+async function cancelProcessing() {
+  if (!isProcessing || processingCancelled) return;
+  processingCancelled = true;
+  modalCancelBtn.disabled = true;
+  showLoadingModal('Cancelling...', 0, false);
+
+  if (processingPromise) {
+    try {
+      await processingPromise;
+    } catch (e) {
+      // Expected on cancel
+    }
+  }
+}
+
+modalCancelBtn.addEventListener('click', cancelProcessing);
+
 processBtn.addEventListener('click', async () => {
-  if (!audioNodes.buffer) {
+  if (!fileState.originalBuffer) {
     showToast('✗ No audio loaded', 'error');
     return;
   }
@@ -1333,24 +875,19 @@ processBtn.addEventListener('click', async () => {
   isProcessing = true;
   processingCancelled = false;
   processBtn.disabled = true;
-  // Re-enable cancel buttons for new processing
   modalCancelBtn.disabled = false;
-  cancelBtn.disabled = false;
 
-  // Store promise for cancellation tracking
   processingPromise = processAudio();
   await processingPromise;
   processingPromise = null;
 });
 
 async function processAudio() {
+  const parsedSampleRate = parseInt(sampleRate.value, 10) || 44100;
+  const parsedBitDepth = parseInt(bitDepth.value, 10) || 16;
+  const rawStereoWidth = parseInt(stereoWidthSlider.value, 10);
+  const parsedStereoWidth = Number.isFinite(rawStereoWidth) ? rawStereoWidth : 100;
 
-  // Parse and validate settings
-  const parsedSampleRate = parseInt(sampleRate.value) || 44100;
-  const parsedBitDepth = parseInt(bitDepth.value) || 16;
-  const parsedStereoWidth = parseInt(stereoWidthSlider.value) || 100;
-
-  // Validate settings
   if (![44100, 48000].includes(parsedSampleRate)) {
     showToast('Invalid sample rate', 'error');
     processBtn.disabled = false;
@@ -1381,101 +918,90 @@ async function processAudio() {
 
   try {
     showLoadingModal('Preparing audio...', 2, true);
+    if (processingCancelled) throw new Error('Cancelled');
+    if (!fileState.originalBuffer) throw new Error('Audio buffer was unloaded during processing');
 
-    if (processingCancelled) {
-      throw new Error('Cancelled');
-    }
-
-    // Re-verify buffer exists (could be unloaded during async operations)
-    if (!fileState.originalBuffer) {
-      throw new Error('Audio buffer was unloaded during processing');
-    }
+    const exportDspKey = getDspSettingsKey(settings);
+    const canReuseCache = Boolean(
+      fileState.cachedRenderBuffer &&
+      !fileState.isRenderingCache &&
+      !cacheRenderTimeout &&
+      fileState.cachedRenderSettingsKey === exportDspKey
+    );
 
     let outputData;
+    let masteredBuffer = null;
 
-    // Hybrid Pipeline: Cached buffer is preview-only (missing EQ/Comp).
-    // ALWAYS render full chain for export to ensure parity.
-    console.log('[Export] Starting full chain render (Export Mode)...');
-    showLoadingModal('Rendering audio...', 5, true);
+    if (canReuseCache) {
+      // Cache is already an exact export-parity full-chain render — skip re-running DSP!
+      masteredBuffer = fileState.cachedRenderBuffer;
+      updateProgress(50, 'Using mastered buffer...');
+    } else {
+      showLoadingModal('Rendering audio...', 5, true);
+      const dspWorker = getDSPWorker();
 
-    const dspWorker = getDSPWorker();
-    if (dspWorker && dspWorker.isReady) {
-      // Use Worker (Preferred), but fall back to main thread if it fails so export is never blocked.
-      try {
-        const result = await dspWorker.renderFullChain(
-          fileState.originalBuffer,
-          settings,
-          'export',
-          // Keep headroom for WAV encoding + download prep so the bar stays monotonic.
-          (progress, status) => updateProgress(Math.round(5 + progress * 80), status)
-        );
-
-        if (processingCancelled) {
-          throw new Error('Cancelled');
+      if (dspWorker && dspWorker.isReady) {
+        try {
+          const result = await dspWorker.renderFullChain(
+            fileState.originalBuffer,
+            settings,
+            'export',
+            (progress, status) => updateProgress(Math.round(5 + progress * 75), status)
+          );
+          if (processingCancelled) throw new Error('Cancelled');
+          masteredBuffer = result.audioBuffer;
+        } catch (workerErr) {
+          if (processingCancelled || workerErr?.message === 'Cancelled') throw workerErr;
+          console.warn('[Export] Worker render failed, falling back to main thread:', workerErr);
+          outputData = await renderOffline(fileState.originalBuffer, settings, updateProgress, {
+            shouldCancel: () => processingCancelled
+          });
         }
-
-        const needsResample = result.audioBuffer.sampleRate !== parsedSampleRate;
-        let exportBuffer = result.audioBuffer;
-        if (needsResample) {
-          updateProgress(86, `Resampling to ${parsedSampleRate / 1000}kHz...`);
-          exportBuffer = await resampleAudioBuffer(exportBuffer, parsedSampleRate);
-        }
-        if (processingCancelled) {
-          throw new Error('Cancelled');
-        }
-
-        const encodeProgressStart = needsResample ? 86 : 85;
-        const encodeProgressSpan = needsResample ? 9 : 10;
-        updateProgress(encodeProgressStart, 'Encoding WAV...');
-        // Yield so the UI can repaint before encoding begins.
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        outputData = await encodeWAVAsync(exportBuffer, parsedSampleRate, parsedBitDepth, {
-          onProgress: (p) => updateProgress(Math.round(encodeProgressStart + p * encodeProgressSpan), 'Encoding WAV...'),
-          shouldCancel: () => processingCancelled,
-          ditherMode: settings.ditherMode
-        });
-      } catch (workerErr) {
-        if (processingCancelled || workerErr?.message === 'Cancelled') {
-          throw workerErr;
-        }
-        console.warn('[Export] Worker render failed, falling back to main thread render:', workerErr);
+      } else {
         outputData = await renderOffline(fileState.originalBuffer, settings, updateProgress, {
           shouldCancel: () => processingCancelled
         });
       }
-    } else {
-      // Fallback (Main Thread)
-      outputData = await renderOffline(fileState.originalBuffer, settings, updateProgress, {
-        shouldCancel: () => processingCancelled
+    }
+
+    if (!outputData && masteredBuffer) {
+      let exportBuffer = masteredBuffer;
+      const needsResample = exportBuffer.sampleRate !== parsedSampleRate;
+
+      if (needsResample) {
+        updateProgress(canReuseCache ? 60 : 82, `Resampling to ${parsedSampleRate / 1000}kHz...`);
+        exportBuffer = await resampleAudioBuffer(exportBuffer, parsedSampleRate);
+      }
+      if (processingCancelled) throw new Error('Cancelled');
+
+      const encodeStart = canReuseCache ? (needsResample ? 70 : 55) : 85;
+      const encodeSpan = 95 - encodeStart;
+      updateProgress(encodeStart, 'Encoding WAV...');
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      outputData = await encodeWAVAsync(exportBuffer, parsedSampleRate, parsedBitDepth, {
+        onProgress: (p) => updateProgress(Math.round(encodeStart + p * encodeSpan), 'Encoding WAV...'),
+        shouldCancel: () => processingCancelled,
+        ditherMode: settings.ditherMode
       });
     }
 
-    if (processingCancelled) {
-      throw new Error('Cancelled');
-    }
+    if (processingCancelled) throw new Error('Cancelled');
 
-    // Download file via browser
     showLoadingModal('Preparing download...', 96, true);
-
-    // Create blob from WAV data
     const blob = new Blob([outputData], { type: 'audio/wav' });
     const url = URL.createObjectURL(blob);
 
-    // Generate output filename from input file
     const inputName = currentFile?.name || 'audio';
     const baseName = inputName.replace(/\.[^.]+$/, '');
     const outputName = `${baseName}_mastered.wav`;
 
-    // Create download link and trigger download
     const a = document.createElement('a');
     a.href = url;
     a.download = outputName;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-
-    // Cleanup blob URL after download starts
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     showLoadingModal('Complete!', 100, false);
@@ -1483,7 +1009,6 @@ async function processAudio() {
       hideLoadingModal();
       showToast('✓ Export complete! Your mastered file is downloading.', 'success');
     }, 300);
-
   } catch (error) {
     hideLoadingModal();
     if (processingCancelled || error.message === 'Cancelled') {
@@ -1498,159 +1023,51 @@ async function processAudio() {
   processBtn.disabled = false;
 }
 
-cancelBtn.addEventListener('click', cancelProcessing);
-
 // ============================================================================
-// Settings & Checklist
+// Settings Event Listeners
 // ============================================================================
 
-function updateChecklist() {
-  miniFormat.classList.toggle('active', fileState.selectedFilePath !== null);
-}
-
-// Special handling for normalizeLoudness to switch buffers
-normalizeLoudness.addEventListener('change', () => {
-  if (normalizeLoudness.checked) {
-    // Switch to normalized buffer if available
-    if (fileState.normalizedBuffer) {
-      audioNodes.buffer = fileState.normalizedBuffer;
-      console.log('[Normalize] Switched to normalized buffer');
-    }
-  } else {
-    // Switch back to original buffer
-    if (fileState.originalBuffer) {
-      audioNodes.buffer = fileState.originalBuffer;
-      console.log('[Normalize] Switched to original buffer');
-    }
-  }
-  updateAudioChain();
-  updateChecklist();
-});
-
-[truePeakLimit, cleanLowEnd, glueCompression, centerBass, cutMud, autoLevel].forEach(el => {
+[
+  normalizeLoudness,
+  truePeakLimit,
+  cleanLowEnd,
+  glueCompression,
+  centerBass,
+  cutMud,
+  deharsh,
+  addAir,
+  tapeWarmth,
+  addPunch
+].forEach(el => {
   el.addEventListener('change', () => {
-    updateAudioChain();
+    scheduleRenderToCache();
     updateChecklist();
   });
-});
-
-// Deharsh, Exciter (Add Air), Tape Warmth, and Multiband Transient (Add Punch) require re-processing the buffer
-// These are applied offline for preview/export parity
-[deharsh, addAir, tapeWarmth, addPunch].forEach(el => {
-  el.addEventListener('change', () => {
-    processEffects();
-    updateChecklist();
-  });
-});
-
-// truePeakSlider event listener removed - now using ceiling fader
-
-const levelMatchBtn = document.getElementById('levelMatchBtn');
-levelMatchBtn.addEventListener('change', () => {
-  if (playerState.isBypassed && playerState.isPlaying) {
-    // Restart playback to switch buffers
-    const currentTime = audioNodes.context.currentTime - playerState.startTime;
-    playerState.pauseTime = currentTime;
-    playAudio();
-  }
 });
 
 stereoWidthSlider.addEventListener('input', () => {
   stereoWidthValue.textContent = `${stereoWidthSlider.value}%`;
-  updateStereoWidth();
-  // Live node update while dragging; defer cache rebuild to interaction commit.
-  updateAudioChain({ scheduleCache: false });
 });
 
 stereoWidthSlider.addEventListener('change', () => {
-  updateAudioChain();
+  scheduleRenderToCache();
 });
 
-// Target LUFS slider with debounced re-normalization
-let lufsDebounceTimeout = null;
-let isRenormalizing = false;
-
-async function renormalizeAudio(newTargetLufs) {
-  // Only re-normalize if we have an original buffer and normalization is enabled
-  if (!fileState.originalBuffer || !normalizeLoudness.checked) {
-    return;
-  }
-
-  // Prevent concurrent re-normalization
-  if (isRenormalizing) {
-    return;
-  }
-  isRenormalizing = true;
-
-  // Store playback state
-  const wasPlaying = playerState.isPlaying;
-  const playbackPosition = wasPlaying ?
-    (audioNodes.context.currentTime - playerState.startTime) :
-    playerState.pauseTime;
-
-  // Stop playback if playing
-  if (wasPlaying) {
-    stopAudio();
-    stopMeter();
-  }
-
-  // Disable transport controls
-  playBtn.disabled = true;
-  stopBtn.disabled = true;
-
-  try {
-    // Show modal
-    showLoadingModal(`Normalizing to ${newTargetLufs} LUFS...`, 10);
-
-    // Allow UI to update
-    await new Promise(resolve => setTimeout(resolve, 20));
-
-    showLoadingModal(`Normalizing to ${newTargetLufs} LUFS...`, 30);
-
-    // Re-normalize to new target
-    const normalizedBuffer = normalizeToLUFS(fileState.originalBuffer, newTargetLufs);
-
-    showLoadingModal(`Normalizing to ${newTargetLufs} LUFS...`, 80);
-
-    // Update normalized buffer
-    fileState.normalizedBuffer = normalizedBuffer;
-
-    // Re-apply effects (denoise, exciter) if enabled
-    await processEffects();
-
-  } catch (error) {
-    console.error('Re-normalization failed:', error);
-    showToast(`Normalization failed: ${error.message}`, 'error');
-  } finally {
-    // Hide modal and re-enable controls
-    hideLoadingModal();
-    playBtn.disabled = false;
-    stopBtn.disabled = false;
-    isRenormalizing = false;
-
-    // Restore playback position
-    playerState.pauseTime = Math.min(playbackPosition, audioNodes.buffer?.duration || 0);
-    seekBar.value = playerState.pauseTime;
-    currentTimeEl.textContent = formatTime(playerState.pauseTime);
-    updateWaveSurferProgress(playerState.pauseTime, audioNodes.buffer?.duration);
-  }
-}
-
 targetLufsSlider.addEventListener('input', () => {
-  const newValue = parseInt(targetLufsSlider.value);
-
-  // Update display immediately
+  const newValue = parseFloat(targetLufsSlider.value);
   setTargetLufs(newValue);
   targetLufsValue.textContent = `${newValue} LUFS`;
 
-  // Debounce the re-normalization (wait for user to stop sliding)
-  if (lufsDebounceTimeout) {
-    clearTimeout(lufsDebounceTimeout);
-  }
+  // Invalidate cached level-match buffer; rebuild lazily only if Lvl Match is ON
+  fileState.normalizedBuffer = null;
+  fileState.normalizedTargetLufs = null;
 
-  lufsDebounceTimeout = setTimeout(() => {
-    renormalizeAudio(newValue);
-  }, 500); // 500ms debounce
+  if (normalizeLoudness.checked) {
+    scheduleRenderToCache();
+  }
+  if (levelMatchBtn?.checked && fileState.originalBuffer) {
+    ensureNormalizedBuffer();
+  }
 });
 
 [sampleRate, bitDepth].forEach(el => {
@@ -1683,14 +1100,12 @@ showTipsCheckbox.addEventListener('change', () => {
 document.querySelectorAll('[data-tip]').forEach(el => {
   el.addEventListener('mouseenter', () => {
     if (!showTipsCheckbox.checked) return;
-
     const tipText = el.getAttribute('data-tip');
     if (!tipText) return;
 
     clearTimeout(tooltipTimeout);
     tooltipTimeout = setTimeout(() => {
       tooltip.textContent = tipText;
-
       const rect = el.getBoundingClientRect();
       let left = rect.left;
       let top = rect.bottom + 8;
@@ -1700,7 +1115,6 @@ document.querySelectorAll('[data-tip]').forEach(el => {
       tooltip.classList.add('visible');
 
       const tooltipRect = tooltip.getBoundingClientRect();
-
       if (left + tooltipRect.width > window.innerWidth - 20) {
         left = window.innerWidth - tooltipRect.width - 20;
       }
@@ -1720,47 +1134,32 @@ document.querySelectorAll('[data-tip]').forEach(el => {
 });
 
 // ============================================================================
-// Window Cleanup - prevent resource leaks on close
+// Window Cleanup
 // ============================================================================
 
 window.addEventListener('beforeunload', () => {
-  // Stop level meter animation
   if (meterState.animationId) {
     cancelAnimationFrame(meterState.animationId);
     meterState.animationId = null;
   }
-
-  // Clear seek update interval
   if (playerState.seekUpdateInterval) {
     clearInterval(playerState.seekUpdateInterval);
     playerState.seekUpdateInterval = null;
   }
-
-  // Stop audio playback
   if (audioNodes.source) {
-    try {
-      audioNodes.source.stop();
-    } catch (e) { /* ignore */ }
+    try { audioNodes.source.stop(); } catch (e) { /* ignore */ }
   }
-
-  // Destroy WaveSurfer
   destroyWaveSurfer();
 
-  // Destroy faders
   Object.keys(faders).forEach(key => {
     if (faders[key] && typeof faders[key].destroy === 'function') {
-      try {
-        faders[key].destroy();
-      } catch (e) { /* ignore */ }
+      try { faders[key].destroy(); } catch (e) { /* ignore */ }
     }
     faders[key] = null;
   });
 
-  // Close AudioContext
   if (audioNodes.context && audioNodes.context.state !== 'closed') {
-    try {
-      audioNodes.context.close();
-    } catch (e) { /* ignore */ }
+    try { audioNodes.context.close(); } catch (e) { /* ignore */ }
   }
 });
 
@@ -1768,47 +1167,23 @@ window.addEventListener('beforeunload', () => {
 // Initialize
 // ============================================================================
 
-// Initialize faders with callbacks that wire to audio chain
 initFaders({
-  onInputGainChange: (val) => {
-    updateInputGain();
-    // Keep live chain responsive while dragging; defer cache rebuild to commit.
-    updateAudioChain({ scheduleCache: false });
-  },
-  onInputGainChangeEnd: () => {
-    updateAudioChain();
-  },
-  onCeilingChange: () => {
-    // Live preview updates immediately; defer cache rebuild to commit.
-    updateAudioChain({ scheduleCache: false });
-  },
-  onCeilingChangeEnd: () => {
-    updateAudioChain();
-  },
-  onEQChange: (eqVals) => {
-    updateEQ();
-    // Keep live chain responsive while dragging; defer cache rebuild to commit.
-    updateAudioChain({ scheduleCache: false });
-  },
-  onEQChangeEnd: () => {
-    updateAudioChain();
-  }
+  onInputGainChangeEnd: () => scheduleRenderToCache(),
+  onCeilingChangeEnd: () => scheduleRenderToCache(),
+  onEQChangeEnd: () => scheduleRenderToCache()
 });
 
-// Setup EQ presets with callback
-setupEQPresets(eqPresets, updateEQ);
+setupEQPresets(eqPresets, () => scheduleRenderToCache());
 
-// Setup output format presets
 setupOutputPresets(outputPresets, () => {
   updateDitherControlState();
   updateOutputPresetButtons(outputPresets);
 });
 updateDitherControlState();
 updateOutputPresetButtons(outputPresets);
-
 updateChecklist();
+initBatchMastering();
 
-// Initialize DSP worker for off-main-thread processing
 initDSPWorker().then(() => {
   console.log('[App] DSP Worker initialized');
 }).catch(err => {

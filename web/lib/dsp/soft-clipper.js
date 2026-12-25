@@ -134,18 +134,18 @@ export function applySoftClip(buffer, options = {}, onProgress = null) {
  * @returns {AudioBuffer} Clipped audio buffer
  */
 export function applyTwoStageSoftClip(buffer, ceiling = -1, onProgress = null) {
-  // Stage 1: Gentle clipping starting 6dB above ceiling
+  // Stage 1: Gentle clipping starting 6dB below ceiling
   let result = applySoftClip(buffer, {
-    threshold: ceiling + 6,  // -7 dB if ceiling is -1
-    ceiling: ceiling + 2,    // -3 dB if ceiling is -1
+    threshold: ceiling - 6,  // -7 dB if ceiling is -1
+    ceiling: ceiling - 2,    // -3 dB if ceiling is -1
     drive: 1.2,
     mix: 1.0
   }, onProgress ? (p) => onProgress(p * 0.5) : null);
 
   // Stage 2: Firmer clipping closer to ceiling
   result = applySoftClip(result, {
-    threshold: ceiling + 3,  // -4 dB if ceiling is -1
-    ceiling: ceiling + 0.5,  // -0.5 dB if ceiling is -1
+    threshold: ceiling - 3,  // -4 dB if ceiling is -1
+    ceiling: ceiling - 0.5,  // -1.5 dB if ceiling is -1
     drive: 1.8,
     mix: 1.0
   }, onProgress ? (p) => onProgress(0.5 + p * 0.5) : null);
@@ -154,8 +154,10 @@ export function applyTwoStageSoftClip(buffer, ceiling = -1, onProgress = null) {
 }
 
 /**
- * Mastering-grade soft clipper with lookahead
- * Uses sample-level lookahead to catch transients before they clip
+ * Mastering-grade soft clipper
+ * Gently shaves hot peaks between (ceiling - kneeDb) and ceiling using a C1-smooth
+ * tanh transfer curve with zero-phase 2x oversampling applied only around clipped peaks.
+ * Signals below threshold pass through bit-for-bit untouched (zero high-frequency rolloff).
  *
  * @param {AudioBuffer} buffer - Input audio buffer
  * @param {Object} options - Clipper options
@@ -165,9 +167,8 @@ export function applyTwoStageSoftClip(buffer, ceiling = -1, onProgress = null) {
 export function applyMasteringSoftClip(buffer, options = {}, onProgress = null) {
   const {
     ceiling = -1,           // dB
-    lookaheadMs = 0.5,      // ms - very short lookahead
-    releaseMs = 10,         // ms - fast release
-    drive = 1.5
+    drive = 1.5,            // Higher drive = tighter/punchier knee closer to ceiling
+    kneeDb = null           // Optional explicit knee width in dB below ceiling
   } = options;
 
   const sampleRate = buffer.sampleRate;
@@ -175,114 +176,56 @@ export function applyMasteringSoftClip(buffer, options = {}, onProgress = null) 
   const length = buffer.length;
 
   const ceilingLin = dbToLinear(ceiling);
-  const thresholdLin = dbToLinear(ceiling + 3); // Start 3dB above ceiling
-  const lookaheadSamples = Math.floor(sampleRate * lookaheadMs / 1000);
-  const releaseCoef = Math.exp(-1 / (releaseMs * sampleRate / 1000));
+  // Default knee is 3 dB below ceiling at drive=1.5; higher drive tightens the knee
+  const effectiveKneeDb = kneeDb !== null
+    ? Math.max(0.5, kneeDb)
+    : Math.max(1.0, Math.min(6.0, 3.0 * (1.5 / Math.max(0.5, drive))));
+  const thresholdLin = dbToLinear(ceiling - effectiveKneeDb);
+  const headroom = Math.max(1e-6, ceilingLin - thresholdLin);
 
-  // Create output buffer
+  // C1-smooth soft clipping curve: unity gain & slope 1.0 up to thresholdLin,
+  // asymptotically approaching ceilingLin above thresholdLin.
+  const saturate = (val) => {
+    const abs = Math.abs(val);
+    if (abs <= thresholdLin) return val;
+    const excess = abs - thresholdLin;
+    const clipped = thresholdLin + headroom * Math.tanh(excess / headroom);
+    return Math.sign(val) * Math.min(clipped, ceilingLin);
+  };
+
   const outputBuffer = new AudioBuffer({
     numberOfChannels: numChannels,
     length: length,
     sampleRate: sampleRate
   });
 
-  // Process with lookahead gain reduction
-  const gainEnvelope = new Float32Array(length);
-  gainEnvelope.fill(1.0);
-
-  // First pass: calculate gain envelope from all channels
-  for (let ch = 0; ch < numChannels; ch++) {
-    const input = buffer.getChannelData(ch);
-
-    for (let i = 0; i < length; i++) {
-      const abs = Math.abs(input[i]);
-
-      if (abs > thresholdLin) {
-        // Calculate required gain reduction
-        const excess = abs - thresholdLin;
-        const range = ceilingLin - thresholdLin;
-        const normalized = excess / Math.max(range, 0.001);
-        const saturated = Math.tanh(normalized * drive);
-        const targetLevel = thresholdLin + saturated * range;
-        const requiredGain = targetLevel / abs;
-
-        // Apply to lookahead window
-        const startIdx = Math.max(0, i - lookaheadSamples);
-        for (let j = startIdx; j <= i; j++) {
-          // Interpolate gain reduction across lookahead
-          const t = (j - startIdx) / Math.max(1, i - startIdx);
-          const interpolatedGain = 1.0 + (requiredGain - 1.0) * t;
-          gainEnvelope[j] = Math.min(gainEnvelope[j], interpolatedGain);
-        }
-      }
-    }
-  }
-
-  // Smooth gain envelope with release
-  let currentGain = 1.0;
-  for (let i = 0; i < length; i++) {
-    if (gainEnvelope[i] < currentGain) {
-      currentGain = gainEnvelope[i];
-    } else {
-      currentGain = releaseCoef * currentGain + (1 - releaseCoef) * 1.0;
-      currentGain = Math.min(currentGain, 1.0);
-    }
-    gainEnvelope[i] = currentGain;
-  }
-
-  // Second pass: apply gain and final soft clip
   for (let ch = 0; ch < numChannels; ch++) {
     const input = buffer.getChannelData(ch);
     const output = outputBuffer.getChannelData(ch);
 
-    // Apply 2x oversampling for final safety saturation
     for (let i = 0; i < length; i++) {
-      const p0 = input[i - 2] || 0;
-      const p1 = input[i - 1] || 0;
+      const p1 = i > 0 ? input[i - 1] : 0;
       const p2 = input[i];
-      const p3 = input[i + 1] || 0;
-      const p4 = input[i + 2] || 0;
+      const p3 = i + 1 < length ? input[i + 1] : 0;
 
-      // Apply gain envelope to context samples (approx)
-      const g0 = gainEnvelope[i - 2] || 1;
-      const g1 = gainEnvelope[i - 1] || 1;
-      const g2 = gainEnvelope[i];
-      const g3 = gainEnvelope[i + 1] || 1;
-      const g4 = gainEnvelope[i + 2] || 1;
+      // Fast transparent path: leave unclipped audio bit-exact (no averaging LPF!)
+      if (Math.abs(p1) <= thresholdLin && Math.abs(p2) <= thresholdLin && Math.abs(p3) <= thresholdLin) {
+        output[i] = p2;
+        continue;
+      }
 
-      const s0 = p1 * g1; // t=0
-      const s1 = p2 * g2; // t=1 (current)
+      // Zero-phase 2x oversampled soft clipping around hot peaks to suppress aliasing
+      const p0 = i > 1 ? input[i - 2] : 0;
+      const p4 = i + 2 < length ? input[i + 2] : 0;
 
-      // Calculate sample at i + 0.5
-      // To get t+0.5 we need 4 points: -1, 0, 1, 2
-      // Using indices relative to current i:
-      // Catmull(p1*g1, p2*g2, p3*g3, p4*g4, 0.5) -> value between p2 and p3 (i+0.5)
+      const sPrev = interpolateCatmullRom(p0, p1, p2, p3, 0.5);
+      const sNext = interpolateCatmullRom(p1, p2, p3, p4, 0.5);
 
-      const sampleA = s1; // Original sample
-      const sampleB = interpolateCatmullRom(
-        p1 * g1,
-        p2 * g2,
-        p3 * g3,
-        p4 * g4,
-        0.5
-      );
+      const satPrev = saturate(sPrev);
+      const satCurr = saturate(p2);
+      const satNext = saturate(sNext);
 
-      // Apply saturation function
-      const saturate = (val) => {
-        const abs = Math.abs(val);
-        if (abs > ceilingLin) {
-          const excess = (abs - ceilingLin) / ceilingLin;
-          const reduction = 1 - Math.tanh(excess * 2) * 0.1;
-          return Math.sign(val) * Math.min(abs * reduction, ceilingLin);
-        }
-        return val;
-      };
-
-      const satA = saturate(sampleA);
-      const satB = saturate(sampleB);
-
-      // Downsample (Average)
-      output[i] = (satA + satB) * 0.5;
+      output[i] = Math.max(-ceilingLin, Math.min(ceilingLin, 0.25 * satPrev + 0.5 * satCurr + 0.25 * satNext));
     }
 
     if (onProgress) {

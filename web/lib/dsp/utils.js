@@ -25,7 +25,34 @@ export function applyBiquadFilter(samples, coeffs) {
 }
 
 /**
- * Calculate biquad coefficients for high shelf filter (K-weighting)
+ * Calculate biquad coefficients for low shelf filter (RBJ Audio EQ Cookbook, S=1)
+ * Matches Web Audio BiquadFilterNode 'lowshelf' response.
+ * @param {number} sampleRate - Sample rate in Hz
+ * @param {number} frequency - Center frequency in Hz
+ * @param {number} gainDB - Gain in dB
+ * @param {number} slope - Shelf slope parameter (default 1.0)
+ * @returns {Object} Biquad coefficients {b0, b1, b2, a1, a2}
+ */
+export function calcLowShelfCoeffs(sampleRate, frequency, gainDB, slope = 1.0) {
+  const A = Math.pow(10, gainDB / 40);
+  const w0 = 2 * Math.PI * frequency / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = (sinW0 / 2) * Math.sqrt((A + 1 / A) * (1 / slope - 1) + 2);
+  const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+
+  const b0 = A * ((A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha);
+  const b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
+  const b2 = A * ((A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha);
+  const a0 = (A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha;
+  const a1 = -2 * ((A - 1) + (A + 1) * cosW0);
+  const a2 = (A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha;
+
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+/**
+ * Calculate biquad coefficients for high shelf filter (Q-parameterized, used by K-weighting)
  * @param {number} sampleRate - Sample rate in Hz
  * @param {number} frequency - Center frequency in Hz
  * @param {number} gainDB - Gain in dB
@@ -45,6 +72,59 @@ export function calcHighShelfCoeffs(sampleRate, frequency, gainDB, Q) {
   const a0 = (A + 1) - (A - 1) * cosW0 + 2 * Math.sqrt(A) * alpha;
   const a1 = 2 * ((A - 1) - (A + 1) * cosW0);
   const a2 = (A + 1) - (A - 1) * cosW0 - 2 * Math.sqrt(A) * alpha;
+
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+/**
+ * Calculate biquad coefficients for high shelf EQ filter (RBJ Audio EQ Cookbook, S=1)
+ * Matches Web Audio BiquadFilterNode 'highshelf' response.
+ * @param {number} sampleRate - Sample rate in Hz
+ * @param {number} frequency - Center frequency in Hz
+ * @param {number} gainDB - Gain in dB
+ * @param {number} slope - Shelf slope parameter (default 1.0)
+ * @returns {Object} Biquad coefficients {b0, b1, b2, a1, a2}
+ */
+export function calcHighShelfEQCoeffs(sampleRate, frequency, gainDB, slope = 1.0) {
+  const A = Math.pow(10, gainDB / 40);
+  const w0 = 2 * Math.PI * frequency / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = (sinW0 / 2) * Math.sqrt((A + 1 / A) * (1 / slope - 1) + 2);
+  const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+
+  const b0 = A * ((A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha);
+  const b1 = -2 * A * ((A - 1) + (A + 1) * cosW0);
+  const b2 = A * ((A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha);
+  const a0 = (A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha;
+  const a1 = 2 * ((A - 1) - (A + 1) * cosW0);
+  const a2 = (A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha;
+
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+/**
+ * Calculate biquad coefficients for peaking EQ filter (RBJ Audio EQ Cookbook)
+ * Matches Web Audio BiquadFilterNode 'peaking' response.
+ * @param {number} sampleRate - Sample rate in Hz
+ * @param {number} frequency - Center frequency in Hz
+ * @param {number} gainDB - Gain in dB
+ * @param {number} Q - Q factor
+ * @returns {Object} Biquad coefficients {b0, b1, b2, a1, a2}
+ */
+export function calcPeakingCoeffs(sampleRate, frequency, gainDB, Q = 1.0) {
+  const A = Math.pow(10, gainDB / 40);
+  const w0 = 2 * Math.PI * frequency / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * Q);
+
+  const b0 = 1 + alpha * A;
+  const b1 = -2 * cosW0;
+  const b2 = 1 - alpha * A;
+  const a0 = 1 + alpha / A;
+  const a1 = -2 * cosW0;
+  const a2 = 1 - alpha / A;
 
   return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
 }

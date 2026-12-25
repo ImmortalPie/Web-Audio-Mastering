@@ -1,38 +1,17 @@
 import { defineConfig } from 'vite';
-import electron from 'vite-plugin-electron/simple';
 import { resolve } from 'path';
 
 const rootDir = __dirname;
 
 export default defineConfig(({ command }) => ({
-  // Use web/ as the single source of truth for the renderer
+  // Use web/ as the single source of truth
   root: 'web',
+  // Keep Vite/Vitest cache in root node_modules instead of creating web/node_modules
+  cacheDir: resolve(rootDir, 'node_modules/.vite'),
 
-  // Build with relative asset paths so the same output works for:
-  // - GitHub Pages (/repo/)
-  // - Electron loadFile() (file://.../dist/index.html)
+  // Relative asset paths work cleanly on any static host or subpath
   base: command === 'build' ? './' : '/',
 
-  plugins: [
-    electron({
-      main: {
-        entry: resolve(rootDir, 'electron/main.js'),
-        vite: {
-          build: {
-            outDir: resolve(rootDir, 'dist-electron'),
-          },
-        },
-      },
-      preload: {
-        input: resolve(rootDir, 'electron/preload.js'),
-        vite: {
-          build: {
-            outDir: resolve(rootDir, 'dist-electron'),
-          },
-        },
-      },
-    }),
-  ],
   build: {
     outDir: resolve(rootDir, 'dist'),
     emptyOutDir: true
@@ -42,8 +21,5 @@ export default defineConfig(({ command }) => ({
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp'
     }
-  },
-  optimizeDeps: {
-    exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util']
   }
 }));

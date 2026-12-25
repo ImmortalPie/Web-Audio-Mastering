@@ -3,8 +3,48 @@
  * ITU-R BS.1770-4 compliant loudness measurement
  */
 
-import { K_WEIGHTING, LUFS_CONSTANTS } from './constants.js';
-import { applyBiquadFilter, calcHighShelfCoeffs, calcHighPassCoeffs } from './utils.js';
+import { LUFS_CONSTANTS } from './constants.js';
+import { applyBiquadFilter } from './utils.js';
+
+/**
+ * Exact ITU-R BS.1770-4 K-weighting Stage 1 (pre-filter high-shelf) coefficients
+ * Works accurately at any sample rate (44.1 kHz, 48 kHz, 96 kHz, etc.)
+ */
+function calcKWeightingShelfCoeffs(sampleRate) {
+  const db = 3.999843853973347;
+  const f0 = 1681.974450955533;
+  const Q = 0.7071752369554196;
+  const K = Math.tan(Math.PI * f0 / sampleRate);
+  const Vh = Math.pow(10, db / 20);
+  const Vb = Math.pow(Vh, 0.4996667741545416);
+  const a0 = 1 + K / Q + K * K;
+
+  return {
+    b0: (Vh + Vb * K / Q + K * K) / a0,
+    b1: 2 * (K * K - Vh) / a0,
+    b2: (Vh - Vb * K / Q + K * K) / a0,
+    a1: 2 * (K * K - 1) / a0,
+    a2: (1 - K / Q + K * K) / a0
+  };
+}
+
+/**
+ * Exact ITU-R BS.1770-4 K-weighting Stage 2 (RLB high-pass) coefficients
+ */
+function calcKWeightingHighPassCoeffs(sampleRate) {
+  const f0 = 38.13547087602444;
+  const Q = 0.5003270373238773;
+  const K = Math.tan(Math.PI * f0 / sampleRate);
+  const a0 = 1 + K / Q + K * K;
+
+  return {
+    b0: 1.0,
+    b1: -2.0,
+    b2: 1.0,
+    a1: 2 * (K * K - 1) / a0,
+    a2: (1 - K / Q + K * K) / a0
+  };
+}
 
 /**
  * Measure integrated loudness (LUFS) of an AudioBuffer
@@ -30,18 +70,9 @@ export function measureLUFS(audioBuffer, fallbackLufs = -14) {
     channels.push(audioBuffer.getChannelData(ch));
   }
 
-  // Apply K-weighting filters (ITU-R BS.1770-4)
-  const highShelfCoeffs = calcHighShelfCoeffs(
-    sampleRate,
-    K_WEIGHTING.HIGH_SHELF_FREQ,
-    K_WEIGHTING.HIGH_SHELF_GAIN,
-    K_WEIGHTING.HIGH_SHELF_Q
-  );
-  const highPassCoeffs = calcHighPassCoeffs(
-    sampleRate,
-    K_WEIGHTING.HIGH_PASS_FREQ,
-    K_WEIGHTING.HIGH_PASS_Q
-  );
+  // Apply exact ITU-R BS.1770-4 K-weighting filters
+  const highShelfCoeffs = calcKWeightingShelfCoeffs(sampleRate);
+  const highPassCoeffs = calcKWeightingHighPassCoeffs(sampleRate);
 
   const filteredChannels = channels.map(ch => {
     let filtered = applyBiquadFilter(ch, highShelfCoeffs);
@@ -55,14 +86,17 @@ export function measureLUFS(audioBuffer, fallbackLufs = -14) {
   const blocks = [];
 
   for (let start = 0; start + blockSize <= length; start += hopSize) {
-    let sumSquares = 0;
+    let blockEnergy = 0;
     for (let ch = 0; ch < numChannels; ch++) {
       const channelData = filteredChannels[ch];
+      let chSumSquares = 0;
       for (let i = start; i < start + blockSize; i++) {
-        sumSquares += channelData[i] * channelData[i];
+        chSumSquares += channelData[i] * channelData[i];
       }
+      // ITU-R BS.1770-4 sums weighted channel mean squares (G_i = 1.0 for L/R/C)
+      blockEnergy += chSumSquares / blockSize;
     }
-    blocks.push(sumSquares / (blockSize * numChannels));
+    blocks.push(blockEnergy);
   }
 
   if (blocks.length === 0) return -Infinity;
@@ -142,18 +176,9 @@ export function measureMomentaryLUFS(audioBuffer, position = 0) {
     channels.push(audioBuffer.getChannelData(ch).subarray(startSample, endSample));
   }
 
-  // Apply K-weighting
-  const highShelfCoeffs = calcHighShelfCoeffs(
-    sampleRate,
-    K_WEIGHTING.HIGH_SHELF_FREQ,
-    K_WEIGHTING.HIGH_SHELF_GAIN,
-    K_WEIGHTING.HIGH_SHELF_Q
-  );
-  const highPassCoeffs = calcHighPassCoeffs(
-    sampleRate,
-    K_WEIGHTING.HIGH_PASS_FREQ,
-    K_WEIGHTING.HIGH_PASS_Q
-  );
+  // Apply exact ITU-R BS.1770-4 K-weighting filters
+  const highShelfCoeffs = calcKWeightingShelfCoeffs(sampleRate);
+  const highPassCoeffs = calcKWeightingHighPassCoeffs(sampleRate);
 
   let sumSquares = 0;
   for (let ch = 0; ch < numChannels; ch++) {
@@ -164,7 +189,7 @@ export function measureMomentaryLUFS(audioBuffer, position = 0) {
     }
   }
 
-  const meanSquare = sumSquares / ((endSample - startSample) * numChannels);
+  const meanSquare = sumSquares / (endSample - startSample);
   if (meanSquare <= 0) return -Infinity;
 
   return LUFS_CONSTANTS.LOUDNESS_OFFSET + 10 * Math.log10(meanSquare);

@@ -34,11 +34,11 @@ export const LIMITER_DEFAULTS = {
 
 // Exciter defaults
 export const EXCITER_DEFAULTS = {
-  hpfFreq: 6000,  // Higher cutoff (was 3500) to avoid exciting harsh mid-range artifacts
-  hpfSlope: 12,   // dB/oct
-  drive: 0.5,     // Saturation amount
-  bias: 0.2,      // Distort bias
-  mix: 0.15       // Parallel mix amount (was 18% in comment, but usually 0-1 range or 0-100)
+  hpfFreq: 6000,  // High-pass cutoff above harsh vocal presence band
+  hpfSlope: 12,   // dB/oct (2nd-order Butterworth)
+  drive: 1.0,     // Saturation drive for gentle upper-harmonic air
+  bias: 0.15,     // Asymmetric bias for subtle even harmonics (DC-compensated)
+  mix: 0.14       // Parallel mix fraction (0..1)
 };
 
 // Audio processing defaults

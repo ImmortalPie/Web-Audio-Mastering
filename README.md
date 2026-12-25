@@ -43,6 +43,7 @@ Brought to you by *stonedoubt* ![stonedoubt studio](web/logo-icon.png) *studio*
 ### Output
 - **Output Presets** - Quick-switch sample rate/bit depth (48kHz/24-bit recommended)
 - **High-Quality WAV Export** - Lossless output with all processing applied (master preview matches export)
+- **Batch Folder Mastering** - Pick a local folder of audio files, optionally apply default settings (`AI Fix` EQ + `Studio` 48kHz/24-bit), and export all mastered WAVs to a chosen output folder (or browser downloads)
 
 See [DSP-SIGNAL-CHAIN.md](DSP-SIGNAL-CHAIN.md) for more details on the DSP signal chain.
 
@@ -98,7 +99,7 @@ ISC
 
 ## Acknowledgements
 
-This project is based on [Suno-Song-Remaster](https://github.com/SUP3RMASS1VE/Suno-Song-Remaster) by SUP3RMASS1VE, licensed under the ISC License.
+This project is based on [Web-Audio-Mastering](https://github.com/entrepeneur4lyf/Web-Audio-Mastering) (and originally [Suno-Song-Remaster](https://github.com/SUP3RMASS1VE/Suno-Song-Remaster) by SUP3RMASS1VE), licensed under the ISC License.
 
 ```
 ISC License
@@ -109,3 +110,7 @@ Permission to use, copy, modify, and/or distribute this software for any
 purpose with or without fee is hereby granted, provided that the above
 copyright notice and this permission notice appear in all copies.
 ```
+
+---
+
+*Note: Built with AI assistance.*

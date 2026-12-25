@@ -21,34 +21,37 @@ export function applyMultibandTransient(buffer, onProgress = () => { }) {
   const f1 = 200;   // Low-Mid crossover
   const f2 = 4000;  // Mid-High crossover
 
-  // Band settings from user specification (Updated for Suno Optimization)
+  // Band settings (calibrated for fast attack / smooth release gain shaping)
   const bands = {
     low: {
-      fastAttack: 0.005,    // 5ms
-      fastRelease: 0.050,   // 50ms
-      slowAttack: 0.025,    // 25ms
-      slowRelease: 0.250,   // 250ms
-      transientGain: 2,     // +2dB (Reduced from +4dB to prevent limiter slamming)
-      sustainGain: -1,      // -1dB (Gentler cleanup)
-      smoothing: 0.020      // 20ms
+      fastAttack: 0.005,      // 5ms
+      fastRelease: 0.050,     // 50ms
+      slowAttack: 0.025,      // 25ms
+      slowRelease: 0.250,     // 250ms
+      transientGain: 2.5,     // +2.5dB kick/bass punch
+      sustainGain: -1,        // -1dB tighten low-end bloom
+      attackSmooth: 0.002,    // 2ms fast attack so punch isn't smeared
+      releaseSmooth: 0.025    // 25ms smooth decay
     },
     mid: {
-      fastAttack: 0.001,    // 1ms (Super fast to catch smeared transients)
-      fastRelease: 0.040,   // 40ms
-      slowAttack: 0.020,    // 20ms
-      slowRelease: 0.200,   // 200ms
-      transientGain: 6,     // +6dB (Aggressive snap for snare/vocals)
-      sustainGain: 0,       // 0dB
-      smoothing: 0.020      // 20ms
+      fastAttack: 0.001,      // 1ms snare/vocal attack
+      fastRelease: 0.040,     // 40ms
+      slowAttack: 0.020,      // 20ms
+      slowRelease: 0.200,     // 200ms
+      transientGain: 3.5,     // +3.5dB crisp snap without harshness
+      sustainGain: 0,         // 0dB
+      attackSmooth: 0.0015,   // 1.5ms fast attack
+      releaseSmooth: 0.020    // 20ms smooth decay
     },
     high: {
-      fastAttack: 0.003,    // 3ms
-      fastRelease: 0.030,   // 30ms
-      slowAttack: 0.015,    // 15ms
-      slowRelease: 0.150,   // 150ms
-      transientGain: 2,     // +2dB (Add some click)
-      sustainGain: 0,       // 0dB
-      smoothing: 0.020      // 20ms
+      fastAttack: 0.003,      // 3ms
+      fastRelease: 0.030,     // 30ms
+      slowAttack: 0.015,      // 15ms
+      slowRelease: 0.150,     // 150ms
+      transientGain: 1.0,     // +1dB subtle top-end definition
+      sustainGain: 0,         // 0dB
+      attackSmooth: 0.0015,   // 1.5ms
+      releaseSmooth: 0.020    // 20ms
     }
   };
 
@@ -59,32 +62,45 @@ export function applyMultibandTransient(buffer, onProgress = () => { }) {
     sampleRate: sampleRate
   });
 
-  // Process each channel
+  // 1. Split all channels into 3 LR4 bands
+  const lowBands = [];
+  const midBands = [];
+  const highBands = [];
+
   for (let ch = 0; ch < numChannels; ch++) {
     const input = buffer.getChannelData(ch);
-    const output = outputBuffer.getChannelData(ch);
-
-    // Split into bands using Linkwitz-Riley filters
     const lowBand = new Float32Array(length);
     const midBand = new Float32Array(length);
     const highBand = new Float32Array(length);
 
-    // Apply crossover filters
     splitBands(input, lowBand, midBand, highBand, f1, f2, sampleRate);
+    lowBands.push(lowBand);
+    midBands.push(midBand);
+    highBands.push(highBand);
+  }
+  onProgress(0.35);
 
-    // Process each band with transient shaping
-    const lowProcessed = processTransients(lowBand, bands.low, sampleRate);
-    const midProcessed = processTransients(midBand, bands.mid, sampleRate);
-    const highProcessed = processTransients(highBand, bands.high, sampleRate);
+  // 2. Compute stereo-linked transient gain curves per band (preserves stereo image)
+  const lowGains = computeLinkedTransientGain(lowBands, bands.low, sampleRate);
+  onProgress(0.55);
+  const midGains = computeLinkedTransientGain(midBands, bands.mid, sampleRate);
+  onProgress(0.75);
+  const highGains = computeLinkedTransientGain(highBands, bands.high, sampleRate);
+  onProgress(0.9);
 
-    // Sum bands back together
+  // 3. Apply shared per-band gain curves and sum bands back together
+  for (let ch = 0; ch < numChannels; ch++) {
+    const lowBand = lowBands[ch];
+    const midBand = midBands[ch];
+    const highBand = highBands[ch];
+    const output = outputBuffer.getChannelData(ch);
+
     for (let i = 0; i < length; i++) {
-      output[i] = lowProcessed[i] + midProcessed[i] + highProcessed[i];
+      output[i] = lowBand[i] * lowGains[i] + midBand[i] * midGains[i] + highBand[i] * highGains[i];
     }
-
-    onProgress((ch + 1) / numChannels);
   }
 
+  onProgress(1);
   return outputBuffer;
 }
 
@@ -189,31 +205,36 @@ function applyBiquad(input, output, coeffs) {
 }
 
 /**
- * Process transients for a single band
+ * Compute stereo-linked transient gain curve for a frequency band
  */
-function processTransients(band, settings, sampleRate) {
-  const length = band.length;
-  const output = new Float32Array(length);
+function computeLinkedTransientGain(bandChannels, settings, sampleRate) {
+  const numChannels = bandChannels.length;
+  const length = bandChannels[0].length;
+  const gainCurve = new Float32Array(length);
 
   // Convert time constants to coefficients
   const fastAttackCoeff = Math.exp(-1 / (settings.fastAttack * sampleRate));
   const fastReleaseCoeff = Math.exp(-1 / (settings.fastRelease * sampleRate));
   const slowAttackCoeff = Math.exp(-1 / (settings.slowAttack * sampleRate));
   const slowReleaseCoeff = Math.exp(-1 / (settings.slowRelease * sampleRate));
-  const smoothingCoeff = Math.exp(-1 / (settings.smoothing * sampleRate));
+  const attackSmoothCoeff = Math.exp(-1 / (settings.attackSmooth * sampleRate));
+  const releaseSmoothCoeff = Math.exp(-1 / (settings.releaseSmooth * sampleRate));
 
   // Convert dB gains to linear
   const transientGainLinear = Math.pow(10, settings.transientGain / 20);
   const sustainGainLinear = Math.pow(10, settings.sustainGain / 20);
 
-  // Envelope followers
   let fastEnv = 0;
   let slowEnv = 0;
   let smoothedGain = 1;
 
   for (let i = 0; i < length; i++) {
-    const sample = band[i];
-    const absVal = Math.abs(sample);
+    // Linked stereo peak detector across channels
+    let absVal = 0;
+    for (let ch = 0; ch < numChannels; ch++) {
+      const a = Math.abs(bandChannels[ch][i]);
+      if (a > absVal) absVal = a;
+    }
 
     // Fast envelope follower
     if (absVal > fastEnv) {
@@ -229,37 +250,28 @@ function processTransients(band, settings, sampleRate) {
       slowEnv = slowReleaseCoeff * slowEnv + (1 - slowReleaseCoeff) * absVal;
     }
 
-    // Transient detection: difference between fast and slow envelopes
-    // Positive = transient, Negative = sustain
     const diff = fastEnv - slowEnv;
 
-    // Calculate gain based on transient/sustain
     let targetGain = 1;
     if (diff > 0) {
-      // Transient: apply transient gain scaled by detection strength
-      // Normalize by slow envelope to get relative difference
-      // When slowEnv is very small, clamp the fallback to avoid extreme values
       const transientStrength = slowEnv > 0.0001
         ? Math.min(diff / slowEnv, 1)
         : Math.min(diff / 0.0001, 1);
       targetGain = 1 + (transientGainLinear - 1) * transientStrength;
     } else {
-      // Sustain: apply sustain gain scaled by detection strength
-      // Same robust handling for small envelope values
       const sustainStrength = slowEnv > 0.0001
         ? Math.min(-diff / slowEnv, 1)
         : Math.min(-diff / 0.0001, 1);
       targetGain = 1 + (sustainGainLinear - 1) * sustainStrength;
     }
 
-    // Smooth the gain to avoid artifacts
-    smoothedGain = smoothingCoeff * smoothedGain + (1 - smoothingCoeff) * targetGain;
-
-    // Apply gain
-    output[i] = sample * smoothedGain;
+    // Fast attack smoothing on transients, gentle release smoothing on decay
+    const smoothCoeff = targetGain > smoothedGain ? attackSmoothCoeff : releaseSmoothCoeff;
+    smoothedGain = smoothCoeff * smoothedGain + (1 - smoothCoeff) * targetGain;
+    gainCurve[i] = smoothedGain;
   }
 
-  return output;
+  return gainCurve;
 }
 
 export default applyMultibandTransient;

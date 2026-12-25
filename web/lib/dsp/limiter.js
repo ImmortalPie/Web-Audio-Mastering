@@ -24,54 +24,30 @@ import { interpolateCatmullRom } from './utils.js';
 export function applySoftKneeCurve(sample, ceiling, kneeDB = LIMITER_DEFAULTS.KNEE_DB) {
   const absSample = Math.abs(sample);
 
-  // Fast path: signal well below ceiling
-  if (absSample <= ceiling * 0.9) {
-    return sample;
+  if (kneeDB <= 0) {
+    return absSample <= ceiling ? sample : Math.sign(sample) * ceiling;
   }
 
-  // Calculate knee boundaries
+  // Calculate knee start below ceiling
   const kneeRatio = Math.pow(10, kneeDB / 20);
   const kneeStart = ceiling / kneeRatio;
 
-  // Region 1: Below knee start - pure linear passthrough
+  // Below knee start: pure linear passthrough
   if (absSample <= kneeStart) {
     return sample;
   }
 
-  // Region 2: In the knee (between kneeStart and ceiling)
-  // Smooth polynomial blend from linear to limited
-  if (absSample <= ceiling) {
-    // Normalized position in knee (0 = knee start, 1 = ceiling)
-    const t = (absSample - kneeStart) / (ceiling - kneeStart);
+  // Above knee start: C1-smooth tanh compression approaching ceiling (never boosts, never exceeds ceiling)
+  const excess = absSample - kneeStart;
+  const headroom = Math.max(1e-6, ceiling - kneeStart);
+  const output = kneeStart + headroom * Math.tanh(excess / headroom);
 
-    // Smoothstep function for gradual transition: 3t² - 2t³
-    const blend = t * t * (3 - 2 * t);
-
-    // Blend between linear output and ceiling
-    const output = absSample + (ceiling - absSample) * blend * 0.5;
-
-    return Math.sign(sample) * output;
-  }
-
-  // Region 3: Above ceiling - soft limiting that never exceeds ceiling
-  // Use tanh compression curve that asymptotically approaches ceiling
-  const excess = absSample - ceiling;
-
-  // Compress excess using tanh - output approaches ceiling but never exceeds it
-  // The formula: ceiling * (1 - k * tanh(excess / ceiling))
-  // As excess → ∞, output → ceiling (never exceeds)
-  const normalized = excess / ceiling;
-  const compression = 1 - Math.tanh(normalized * 2) * 0.1; // Small headroom reduction for extreme peaks
-
-  // Ensure output never exceeds ceiling
-  const output = Math.min(ceiling, absSample * compression);
-
-  return Math.sign(sample) * output;
+  return Math.sign(sample) * Math.min(ceiling, output);
 }
 
 /**
- * Apply soft-knee curve with 4x oversampling to handle inter-sample peaks
- * Uses Catmull-Rom interpolation for upsampling
+ * Apply soft-knee curve and enforce 4x oversampled true-peak ceiling
+ * Uses Catmull-Rom interpolation aligned to the exact sample span (i, i+1).
  *
  * @param {Float32Array} input - Input sample array
  * @param {number} ceiling - Ceiling in linear
@@ -82,46 +58,35 @@ export function applySoftKneeOversampled(input, ceiling, kneeDB = LIMITER_DEFAUL
   const length = input.length;
   const output = new Float32Array(length);
 
-  // Process with 4x oversampling using Catmull-Rom interpolation
-  const prevSamples = [0, 0, 0, 0];
-
+  // Stage A: sample-level soft knee safety
   for (let i = 0; i < length; i++) {
-    // Shift sample history
-    prevSamples[0] = prevSamples[1];
-    prevSamples[1] = prevSamples[2];
-    prevSamples[2] = prevSamples[3];
-    prevSamples[3] = input[i];
+    output[i] = applySoftKneeCurve(input[i], ceiling, kneeDB);
+  }
 
-    if (i < 3) {
-      // Not enough samples for interpolation yet
-      output[i] = applySoftKneeCurve(input[i], ceiling, kneeDB);
-      continue;
-    }
+  // Stage B: 4x oversampled inter-sample peak guard aligned to span [i, i+1]
+  // Run two quick passes so neighboring adjustments settle cleanly below ceiling.
+  for (let pass = 0; pass < 2; pass++) {
+    let anyOver = false;
+    for (let i = 1; i < length - 2; i++) {
+      const y0 = output[i - 1];
+      const y1 = output[i];
+      const y2 = output[i + 1];
+      const y3 = output[i + 2];
 
-    // Calculate Catmull-Rom coefficients
-    const y0 = prevSamples[0];
-    const y1 = prevSamples[1];
-    const y2 = prevSamples[2];
-    const y3 = prevSamples[3];
+      let maxInterp = Math.max(Math.abs(y1), Math.abs(y2));
+      for (let j = 1; j <= 3; j++) {
+        const interp = Math.abs(interpolateCatmullRom(y0, y1, y2, y3, j * 0.25));
+        if (interp > maxInterp) maxInterp = interp;
+      }
 
-    let maxInterpolated = 0; // Initialize variable to track max oversampled peak
-
-    // Check 4x oversampled points between y1 and y2
-    for (let j = 1; j <= 3; j++) {
-      const t = j * 0.25;
-      const interpolated = Math.abs(interpolateCatmullRom(y0, y1, y2, y3, t));
-      if (interpolated > maxInterpolated) {
-        maxInterpolated = interpolated;
+      if (maxInterp > ceiling) {
+        const scale = (ceiling / maxInterp) * 0.999;
+        output[i] *= scale;
+        output[i + 1] *= scale;
+        anyOver = true;
       }
     }
-
-    // If inter-sample peak exceeds ceiling, reduce the sample
-    if (maxInterpolated > ceiling) {
-      const gainReduction = ceiling / maxInterpolated;
-      output[i] = applySoftKneeCurve(input[i] * gainReduction, ceiling, kneeDB);
-    } else {
-      output[i] = applySoftKneeCurve(input[i], ceiling, kneeDB);
-    }
+    if (!anyOver) break;
   }
 
   return output;
@@ -239,69 +204,73 @@ export function applyLookaheadLimiter(
   }
 
   // =========================================================================
-  // Stage 1: Calculate gain reduction envelope with lookahead
+  // Stage 1: Time-aligned 4x true-peak envelope + lookahead gain reduction
   // =========================================================================
+  const peakAt = new Float32Array(length);
+  for (let ch = 0; ch < numChannels; ch++) {
+    const data = channels[ch];
+    for (let i = 0; i < length; i++) {
+      const absVal = Math.abs(data[i]);
+      if (absVal > peakAt[i]) peakAt[i] = absVal;
+    }
+    const quad = [0, 0, 0, 0];
+    for (let i = 1; i < length - 2; i++) {
+      quad[0] = data[i - 1];
+      quad[1] = data[i];
+      quad[2] = data[i + 1];
+      quad[3] = data[i + 2];
+      const tp = calculateTruePeakSample(quad);
+      if (tp > peakAt[i]) peakAt[i] = tp;
+      if (tp > peakAt[i + 1]) peakAt[i + 1] = tp;
+    }
+  }
+
   const gainEnvelope = new Float32Array(length);
   gainEnvelope.fill(1.0);
-
-  const prevSamplesL = [0, 0, 0, 0];
-  const prevSamplesR = numChannels > 1 ? [0, 0, 0, 0] : null;
+  const safeLookahead = Math.max(1, lookaheadSamples);
 
   for (let i = 0; i < length; i++) {
-    // Update previous samples for true peak calculation
-    prevSamplesL[0] = prevSamplesL[1];
-    prevSamplesL[1] = prevSamplesL[2];
-    prevSamplesL[2] = prevSamplesL[3];
-    prevSamplesL[3] = channels[0][i];
+    const truePeak = peakAt[i];
+    if (truePeak <= ceilingLinear) continue;
 
-    let truePeak = 0;
-    if (i >= 3) {
-      truePeak = calculateTruePeakSample(prevSamplesL);
-    }
+    const requiredGain = ceilingLinear / truePeak;
+    if (requiredGain < gainEnvelope[i]) {
+      const targetIndex = Math.max(0, i - safeLookahead);
+      const startGain = gainEnvelope[targetIndex];
+      const span = i - targetIndex;
 
-    if (numChannels > 1 && prevSamplesR) {
-      prevSamplesR[0] = prevSamplesR[1];
-      prevSamplesR[1] = prevSamplesR[2];
-      prevSamplesR[2] = prevSamplesR[3];
-      prevSamplesR[3] = channels[1][i];
-
-      if (i >= 3) {
-        truePeak = Math.max(truePeak, calculateTruePeakSample(prevSamplesR));
-      }
-    }
-
-    // For transients, use slightly higher effective ceiling
-    let effectiveCeiling = ceilingLinear;
-    if (preserveTransients && transientMap && transientMap[i] > 0.5) {
-      effectiveCeiling = ceilingLinear * Math.pow(10, transientMap[i] * 0.5 / 20);
-    }
-
-    let requiredGain = 1.0;
-    if (truePeak > effectiveCeiling) {
-      requiredGain = effectiveCeiling / truePeak;
-    }
-
-    // Apply lookahead
-    const targetIndex = Math.max(0, i - lookaheadSamples);
-    if (requiredGain < gainEnvelope[targetIndex]) {
-      for (let j = targetIndex; j <= i; j++) {
-        const progress = (j - targetIndex) / lookaheadSamples;
-        const smoothedGain = gainEnvelope[targetIndex] + (requiredGain - gainEnvelope[targetIndex]) * progress;
-        gainEnvelope[j] = Math.min(gainEnvelope[j], smoothedGain);
+      if (startGain > requiredGain && span > 0) {
+        for (let j = targetIndex; j <= i; j++) {
+          const progress = (j - targetIndex) / span;
+          const smoothedGain = startGain + (requiredGain - startGain) * progress;
+          if (smoothedGain < gainEnvelope[j]) {
+            gainEnvelope[j] = smoothedGain;
+          }
+        }
+      } else {
+        for (let j = targetIndex; j <= i; j++) {
+          if (requiredGain < gainEnvelope[j]) {
+            gainEnvelope[j] = requiredGain;
+          }
+        }
       }
     }
   }
 
   // =========================================================================
-  // Stage 1b: Smooth the gain envelope (release)
+  // Stage 1b: Smooth the gain envelope (release — faster recovery after transients)
   // =========================================================================
+  const fastReleaseCoef = Math.exp(-1 / (Math.max(25, releaseMs * 0.4) * sampleRate / 1000));
   let currentGain = 1.0;
   for (let i = 0; i < length; i++) {
     if (gainEnvelope[i] < currentGain) {
       currentGain = gainEnvelope[i];
     } else {
-      currentGain = releaseCoef * currentGain + (1 - releaseCoef) * 1.0;
-      currentGain = Math.min(currentGain, 1.0);
+      const coef = (preserveTransients && transientMap && transientMap[i] > 0.5)
+        ? fastReleaseCoef
+        : releaseCoef;
+      const recovered = coef * currentGain + (1 - coef) * 1.0;
+      currentGain = Math.min(gainEnvelope[i], Math.min(recovered, 1.0));
     }
     gainEnvelope[i] = currentGain;
   }

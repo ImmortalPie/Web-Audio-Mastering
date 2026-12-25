@@ -27,7 +27,6 @@ const meterCanvas = document.getElementById('meterCanvas');
 const meterCtx = meterCanvas ? meterCanvas.getContext('2d') : null;
 const peakLDisplay = document.getElementById('peakL');
 const peakRDisplay = document.getElementById('peakR');
-const outputLufsDisplay = document.getElementById('outputLufs');
 const overloadIndicator = document.getElementById('overloadIndicator');
 
 // ============================================================================
@@ -214,49 +213,3 @@ export function stopMeter() {
   if (overloadIndicator) overloadIndicator.classList.remove('active');
 }
 
-// ============================================================================
-// LUFS Display Functions
-// ============================================================================
-
-/**
- * Update the output LUFS display
- * @param {number|null} lufs - LUFS value to display, or null for placeholder
- * @param {boolean} isRendering - Whether a render is in progress
- * @param {number|null} progress - Render progress (0-1), or null if not available
- */
-export function updateLufsDisplay(lufs, isRendering = false, progress = null) {
-  if (!outputLufsDisplay) return;
-
-  if (lufs !== null && !isNaN(lufs)) {
-    outputLufsDisplay.textContent = `${lufs.toFixed(1)} LUFS`;
-  } else if (isRendering && progress !== null) {
-    outputLufsDisplay.textContent = `${Math.round(progress * 100)}%`;
-  } else if (isRendering) {
-    outputLufsDisplay.textContent = '... LUFS';
-  } else {
-    outputLufsDisplay.textContent = '-- LUFS';
-  }
-}
-
-/**
- * Show rendering progress in LUFS display
- * @param {number} progress - Progress value 0-1
- */
-export function showRenderProgress(progress) {
-  if (!outputLufsDisplay) return;
-  outputLufsDisplay.textContent = `${Math.round(progress * 100)}%`;
-}
-
-// ============================================================================
-// Cleanup
-// ============================================================================
-
-/**
- * Cleanup meter resources (call on window unload)
- */
-export function cleanupMeter() {
-  if (meterState.animationId) {
-    cancelAnimationFrame(meterState.animationId);
-    meterState.animationId = null;
-  }
-}

@@ -278,6 +278,7 @@ export class HybridDynamicProcessor {
 
   /**
    * Initialize per-band processors for given sample rate
+   * Envelope followers step once per STFT hop, so they run at frameRate = sampleRate / hopSize.
    * @private
    */
   _initBandProcessors(sampleRate) {
@@ -286,12 +287,13 @@ export class HybridDynamicProcessor {
     }
 
     this.sampleRate = sampleRate;
+    const frameRate = sampleRate / this.hopSize;
     this.bandEnvelopes = [];
     this.bandCompressors = [];
 
     for (const band of this.bands) {
       this.bandEnvelopes.push(
-        new EnvelopeFollower(sampleRate, band.attackMs, band.releaseMs)
+        new EnvelopeFollower(frameRate, band.attackMs, band.releaseMs)
       );
       this.bandCompressors.push(
         new GainComputer(band.thresholdDb, band.ratio, band.kneeDb)
@@ -385,44 +387,128 @@ export class HybridDynamicProcessor {
   }
 
   /**
-   * Process audio buffer
+   * Process audio buffer (stereo-linked detection + exact Hann² overlap-add normalization)
    * @param {AudioBuffer} buffer - Input audio buffer
    * @param {Function} onProgress - Progress callback (0-1)
    * @returns {AudioBuffer} Processed audio buffer
    */
   process(buffer, onProgress = null) {
-    this._initBandProcessors(buffer.sampleRate);
+    const sampleRate = buffer.sampleRate;
+    const totalChannels = buffer.numberOfChannels;
+    const length = buffer.length;
+
+    this._initBandProcessors(sampleRate);
+    this._resetChannelState();
 
     const outputBuffer = new AudioBuffer({
-      numberOfChannels: buffer.numberOfChannels,
-      length: buffer.length,
-      sampleRate: buffer.sampleRate
+      numberOfChannels: totalChannels,
+      length,
+      sampleRate
     });
 
-    const totalChannels = buffer.numberOfChannels;
-
+    const inputs = [];
+    const outputs = [];
+    const channelSpectra = [];
     for (let ch = 0; ch < totalChannels; ch++) {
-      const input = buffer.getChannelData(ch);
-      const output = outputBuffer.getChannelData(ch);
-      output.fill(0);
+      inputs.push(buffer.getChannelData(ch));
+      const out = outputBuffer.getChannelData(ch);
+      out.fill(0);
+      outputs.push(out);
+      channelSpectra.push(new Float32Array(this.fftSize * 2));
+    }
 
-      // Reset per-channel state
-      this._resetChannelState();
+    const windowSum = new Float32Array(length);
+    const block = new Float32Array(this.fftSize);
+    const linkedMagnitudes = new Float32Array(this.numBins);
+    const window = this.processor.window;
 
-      this._processChannel(input, output, buffer.sampleRate, (progress) => {
-        if (onProgress) {
-          onProgress((ch + progress) / totalChannels);
+    // Step across the entire buffer (zero-padding final frame) so tail isn't dropped
+    const numFrames = Math.max(1, Math.ceil(length / this.hopSize));
+
+    for (let frame = 0; frame < numFrames; frame++) {
+      const pos = frame * this.hopSize;
+      linkedMagnitudes.fill(0);
+
+      // 1. Forward FFT for each channel + stereo-linked peak magnitude per bin
+      for (let ch = 0; ch < totalChannels; ch++) {
+        const input = inputs[ch];
+        const copyLen = Math.min(this.fftSize, length - pos);
+        for (let i = 0; i < copyLen; i++) {
+          block[i] = input[pos + i];
         }
-      });
-
-      // Apply dry/wet mix
-      if (this.dryWetMix < 1) {
-        for (let i = 0; i < output.length; i++) {
-          output[i] = input[i] * (1 - this.dryWetMix) + output[i] * this.dryWetMix;
+        if (copyLen < this.fftSize) {
+          block.fill(0, copyLen);
         }
+
+        const spectrum = this.processor.forward(block);
+        channelSpectra[ch].set(spectrum);
+
+        for (let bin = 0; bin < this.numBins; bin++) {
+          const re = spectrum[bin * 2];
+          const im = spectrum[bin * 2 + 1];
+          const mag = Math.sqrt(re * re + im * im);
+          if (mag > linkedMagnitudes[bin]) {
+            linkedMagnitudes[bin] = mag;
+          }
+        }
+      }
+
+      // 2. Compute shared gains across channels (preserves stereo image)
+      const gains = this._computeBinGains(linkedMagnitudes, sampleRate);
+      const nyquistGain = gains[this.numBins - 1];
+
+      // 3. Apply shared gains and overlap-add back into each channel
+      for (let ch = 0; ch < totalChannels; ch++) {
+        const spectrum = channelSpectra[ch];
+        const output = outputs[ch];
+
+        for (let bin = 0; bin < this.numBins; bin++) {
+          const gain = gains[bin];
+          spectrum[bin * 2] *= gain;
+          spectrum[bin * 2 + 1] *= gain;
+
+          if (bin > 0) {
+            const mirrorBin = this.fftSize - bin;
+            spectrum[mirrorBin * 2] = spectrum[bin * 2];
+            spectrum[mirrorBin * 2 + 1] = -spectrum[bin * 2 + 1];
+          }
+        }
+        // Nyquist bin
+        spectrum[this.numBins * 2] *= nyquistGain;
+        spectrum[this.numBins * 2 + 1] *= nyquistGain;
+
+        const processed = this.processor.inverse(spectrum);
+        const end = Math.min(this.fftSize, length - pos);
+        for (let i = 0; i < end; i++) {
+          output[pos + i] += processed[i];
+        }
+      }
+
+      // Track exact synthesis+analysis squared window weight at every sample
+      const end = Math.min(this.fftSize, length - pos);
+      for (let i = 0; i < end; i++) {
+        windowSum[pos + i] += window[i] * window[i];
+      }
+
+      if (onProgress && frame % 100 === 0) {
+        onProgress(frame / numFrames);
       }
     }
 
+    // Exact per-sample window normalization + dry/wet mix (unity gain for identity)
+    const dryMix = 1 - this.dryWetMix;
+    const wetMix = this.dryWetMix;
+    for (let ch = 0; ch < totalChannels; ch++) {
+      const input = inputs[ch];
+      const output = outputs[ch];
+      for (let i = 0; i < length; i++) {
+        const w = windowSum[i];
+        const wet = w > 1e-6 ? output[i] / w : input[i];
+        output[i] = wetMix < 1 ? input[i] * dryMix + wet * wetMix : wet;
+      }
+    }
+
+    if (onProgress) onProgress(1);
     return outputBuffer;
   }
 
@@ -435,68 +521,6 @@ export class HybridDynamicProcessor {
       env.reset();
     }
     this.resonanceDetector.reset();
-  }
-
-  /**
-   * Process single channel
-   * @private
-   */
-  _processChannel(input, output, sampleRate, onProgress) {
-    const numFrames = Math.floor((input.length - this.fftSize) / this.hopSize);
-    const magnitudes = new Float32Array(this.numBins);
-
-    for (let frame = 0; frame < numFrames; frame++) {
-      const pos = frame * this.hopSize;
-      const block = input.subarray(pos, pos + this.fftSize);
-
-      // Forward FFT
-      const spectrum = this.processor.forward(block);
-
-      // Extract magnitudes
-      for (let bin = 0; bin < this.numBins; bin++) {
-        const re = spectrum[bin * 2];
-        const im = spectrum[bin * 2 + 1];
-        magnitudes[bin] = Math.sqrt(re * re + im * im);
-      }
-
-      // Compute gains
-      const gains = this._computeBinGains(magnitudes, sampleRate);
-
-      // Apply gains to spectrum
-      for (let bin = 0; bin < this.numBins; bin++) {
-        const gain = gains[bin];
-        spectrum[bin * 2] *= gain;
-        spectrum[bin * 2 + 1] *= gain;
-
-        // Mirror for negative frequencies
-        if (bin > 0 && bin < this.numBins) {
-          const mirrorBin = this.fftSize - bin;
-          spectrum[mirrorBin * 2] = spectrum[bin * 2];
-          spectrum[mirrorBin * 2 + 1] = -spectrum[bin * 2 + 1];
-        }
-      }
-
-      // Inverse FFT
-      const processed = this.processor.inverse(spectrum);
-
-      // Overlap-add
-      for (let i = 0; i < this.fftSize; i++) {
-        if (pos + i < output.length) {
-          output[pos + i] += processed[i];
-        }
-      }
-
-      // Progress
-      if (onProgress && frame % 100 === 0) {
-        onProgress(frame / numFrames);
-      }
-    }
-
-    // Normalize by overlap factor
-    const overlapFactor = this.fftSize / this.hopSize;
-    for (let i = 0; i < output.length; i++) {
-      output[i] /= overlapFactor;
-    }
   }
 
   /**
@@ -571,15 +595,15 @@ export class HybridDynamicProcessor {
    */
   static createMasteringPreset() {
     return new HybridDynamicProcessor({
-      dynamicEqSensitivity: 0.2,   // Very gentle
-      dynamicEqMaxCut: -3,         // Minimal cuts
-      aiArtifactMode: false,       // Neutral
-      dryWetMix: 0.15,             // 15% wet, 85% dry for maximum transparency
+      dynamicEqSensitivity: 0.35,  // Musical dynamic resonance taming
+      dynamicEqMaxCut: -4.5,       // Surgical peak cuts without dulling mix
+      aiArtifactMode: true,        // Target 5-12kHz AI sizzle/swirl
+      dryWetMix: 0.45,             // Balanced parallel transparency
       bands: DEFAULT_BANDS.map(band => ({
         ...band,
-        thresholdDb: band.thresholdDb + 12, // Raise thresholds 12dB (much less compression)
-        kneeDb: band.kneeDb + 8,            // Very soft knees
-        ratio: Math.max(1.2, band.ratio - 1.5) // Very gentle ratios
+        thresholdDb: band.thresholdDb + 6,
+        kneeDb: band.kneeDb + 4,
+        ratio: Math.max(1.5, band.ratio - 1.5)
       }))
     });
   }

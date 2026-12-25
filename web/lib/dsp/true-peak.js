@@ -16,8 +16,8 @@ export function calculateTruePeakSample(prevSamples) {
   const y2 = prevSamples[2];
   const y3 = prevSamples[3];
 
-  // Start with current sample
-  let peak = Math.abs(y2);
+  // Start with bounding samples (y1 and y2 span t in [0, 1])
+  let peak = Math.max(Math.abs(y1), Math.abs(y2));
 
   // Catmull-Rom spline coefficients: y(t) = a0*t³ + a1*t² + a2*t + a3
   const a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;

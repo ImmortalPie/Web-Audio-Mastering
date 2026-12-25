@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Web Audio Mastering</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="batch.css">
   <link rel="icon" href="favicon.ico" type="image/x-icon">
 </head>
 
@@ -29,13 +30,6 @@
           <span>Show Tips</span>
         </label>
         <div class="header-export">
-          <div class="progress-container hidden" id="progressContainer">
-            <div class="progress-bar">
-              <div class="progress-fill" id="progressFill"></div>
-            </div>
-            <span id="progressText">0%</span>
-            <button id="cancelBtn" class="btn-cancel">Cancel</button>
-          </div>
           <button id="processBtn" class="btn-process" disabled>
             <span>🚀</span> Export WAV
           </button>
@@ -114,12 +108,12 @@
               <span id="duration" class="time">0:00</span>
               <div class="transport-spacer"></div>
 
-              <label class="level-match-container" title="Match Level (Preview uses normalized audio)">
-                <input type="checkbox" id="levelMatchBtn" checked>
+              <label class="level-match-container" title="Match Level (Bypass uses loudness-normalized audio)">
+                <input type="checkbox" id="levelMatchBtn">
                 <span>Lvl Match</span>
               </label>
 
-              <button id="bypassBtn" class="transport-btn btn-bypass" title="Toggle Effects">
+              <button id="bypassBtn" class="transport-btn btn-bypass" title="Toggle Effects (B)">
                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
                   stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -173,7 +167,7 @@
         <div class="settings-card">
           <h3>Quick Fix <span class="live-badge">Live</span></h3>
           <label class="toggle-row"
-            data-tip="Multiband compression to glue the mix together with balanced frequency control.">
+            data-tip="Stereo-linked soft-knee bus compression to glue the mix together.">
             <span>Glue Compression</span>
             <input type="checkbox" id="glueCompression">
             <span class="toggle"></span>
@@ -189,13 +183,8 @@
             <input type="checkbox" id="cleanLowEnd" checked>
             <span class="toggle"></span>
           </label>
-          <label class="toggle-row" data-tip="Intelligent gain automation that balances quiet and loud sections.">
-            <span>Auto Level</span>
-            <input type="checkbox" id="autoLevel">
-            <span class="toggle"></span>
-          </label>
           <label class="toggle-row"
-            data-tip="Multiband transient shaper: adds punch to kicks (low), snap to snares (mid), leaves highs alone.">
+            data-tip="Multiband transient shaper: adds punch to kicks (low), snap to snares (mid), and subtle top-end definition.">
             <span>Add Punch</span>
             <input type="checkbox" id="addPunch" checked>
             <span class="toggle"></span>
@@ -223,7 +212,7 @@
             <input type="checkbox" id="cutMud">
             <span class="toggle"></span>
           </label>
-          <label class="toggle-row" data-tip="Adds sparkle and brightness with a 12kHz high shelf boost.">
+          <label class="toggle-row" data-tip="High-frequency harmonic exciter above 6kHz for clean sparkle and air.">
             <span>Add Air</span>
             <input type="checkbox" id="addAir" checked>
             <span class="toggle"></span>
@@ -239,9 +228,9 @@
           <h3>Output</h3>
           <div class="output-presets">
             <button class="output-preset-btn" data-preset="streaming"
-              data-tip="48kHz/24-bit - Optimal for streaming platforms (DistroKid, TuneCore, Spotify)">Streaming</button>
+              data-tip="44.1kHz/16-bit - CD & standard streaming delivery (with 16-bit TPDF dither)">Streaming</button>
             <button class="output-preset-btn active" data-preset="studio"
-              data-tip="48kHz/24-bit - Studio quality, video production">Studio</button>
+              data-tip="48kHz/24-bit - Studio quality, distributors & video production">Studio</button>
           </div>
           <div class="select-row"
             data-tip="48kHz is preferred by distributors. Better quality through encoding pipelines.">
@@ -309,12 +298,12 @@
             <div class="eq-band" id="eqHighFader" data-tip="High shelf at 12kHz"></div>
           </div>
           <div class="eq-presets">
-            <button class="preset-btn active" data-preset="flat">Flat</button>
+            <button class="preset-btn" data-preset="flat">Flat</button>
             <button class="preset-btn" data-preset="vocal">Vocal Boost</button>
             <button class="preset-btn" data-preset="bass">Bass Boost</button>
             <button class="preset-btn" data-preset="bright">Bright</button>
             <button class="preset-btn" data-preset="warm">Warm</button>
-            <button class="preset-btn" data-preset="aifix">AI Fix</button>
+            <button class="preset-btn active" data-preset="aifix">AI Fix</button>
           </div>
         </div>
       </div>

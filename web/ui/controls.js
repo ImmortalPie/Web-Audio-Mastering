@@ -9,13 +9,13 @@ import { Fader } from '../components/Fader.js';
 // State
 // ============================================================================
 
-// EQ values (managed by faders)
+// EQ values (managed by faders) — defaults to AI Fix preset
 export const eqValues = {
-  low: 0,
-  lowMid: 0,
-  mid: 0,
-  highMid: 0,
-  high: 0
+  low: 1,
+  lowMid: -2,
+  mid: 1,
+  highMid: -1,
+  high: 2
 };
 
 // Input gain and ceiling values (managed by faders)
@@ -48,7 +48,6 @@ const centerBass = document.getElementById('centerBass');
 const cutMud = document.getElementById('cutMud');
 const addAir = document.getElementById('addAir');
 const tapeWarmth = document.getElementById('tapeWarmth');
-const autoLevel = document.getElementById('autoLevel');
 const addPunch = document.getElementById('addPunch');
 const sampleRate = document.getElementById('sampleRate');
 const bitDepth = document.getElementById('bitDepth');
@@ -64,20 +63,22 @@ const targetLufsSlider = document.getElementById('targetLufs');
  * @returns {Object} Current settings object
  */
 export function getCurrentSettings() {
+  const parsedLufs = parseFloat(targetLufsSlider.value);
+  const parsedWidth = parseInt(stereoWidthSlider.value, 10);
+
   return {
     normalizeLoudness: normalizeLoudness.checked,
-    targetLufs: parseInt(targetLufsSlider.value),
+    targetLufs: Number.isFinite(parsedLufs) ? parsedLufs : -14,
     truePeakLimit: truePeakLimit.checked,
     truePeakCeiling: ceilingValueDb,
     cleanLowEnd: cleanLowEnd.checked,
     glueCompression: glueCompression.checked,
     deharsh: deharsh.checked,
-    stereoWidth: parseInt(stereoWidthSlider.value) || 100,
+    stereoWidth: Number.isFinite(parsedWidth) ? parsedWidth : 100,
     centerBass: centerBass.checked,
     cutMud: cutMud.checked,
     addAir: addAir.checked,
     tapeWarmth: tapeWarmth.checked,
-    autoLevel: autoLevel.checked,
     addPunch: addPunch.checked,
     inputGain: inputGainValue,
     eqLow: eqValues.low,
@@ -182,7 +183,7 @@ export function initFaders(callbacks = {}) {
     faders[key] = new Fader(selector, {
       min: -12,
       max: 12,
-      value: 0,
+      value: eqValues[stateKey],
       step: 0.5,
       label: label,
       unit: 'dB',

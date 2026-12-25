@@ -25,8 +25,8 @@ export const eqPresets = {
  * Output format presets
  */
 export const outputPresets = {
-  streaming: { sampleRate: 48000, bitDepth: 24 },  // 48k/24-bit preferred by distributors
-  studio: { sampleRate: 48000, bitDepth: 24 }
+  streaming: { sampleRate: 44100, bitDepth: 16 },  // CD / standard streaming delivery
+  studio: { sampleRate: 48000, bitDepth: 24 }      // Studio / high-res distributor master
 };
 
 /**

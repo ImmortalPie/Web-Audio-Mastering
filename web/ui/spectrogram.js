@@ -24,7 +24,6 @@ export class Spectrogram {
         // Buffers
         this.timeDomainBuffer = new Float32Array(this.fftSize);
         this.spectrum = new Float32Array(this.fftSize >> 1).fill(-144);
-        this.spectrogramBuffer = new Float32Array(256 * 1024).fill(-144); // 256 bins x 1024 history
 
         // FFT Resources
         this.real = new Float32Array(this.fftSize);
@@ -141,33 +140,15 @@ export class Spectrogram {
             this.spectrum[i] = db < -144 ? -144 : db;
         }
 
-        // Update Spectrogram Buffer (Scroll Left)
+        // Scroll ImageData left by 1 pixel per row
         const spectroWidth = 1024;
         const spectroHeight = 256;
+        const rowBytes = spectroWidth * 4;
+        const pixels = this.imageDataCache.data;
 
-        // Shift buffer
-        // For performance in JS without typed array copyWithin support (old browsers), but modern JS has it.
-        // this.spectrogramBuffer.copyWithin(0, 1) -> No, we want row-based shifting?
-        // Reference implementation:
-        /*
-            for (let y = 0; y < spectroHeight; y++) {
-                const rowStartBuffer = y * spectroWidth;
-                this.spectrogramBuffer.copyWithin(rowStartBuffer, rowStartBuffer + 1, rowStartBuffer + spectroWidth);
-            }
-        */
-
-        // Let's scroll the IMAGE DATA directly for efficiency, avoiding huge array copies if possible?
-        // Actually, drawing the previous frame offset by -1 pixel is faster for canvas.
-        // But we need the pixel data to generate the new column.
-
-        // Let's stick to the buffer approach for correctness with the reference look.
         for (let y = 0; y < spectroHeight; y++) {
-            const rowStart = y * spectroWidth;
-            this.spectrogramBuffer.copyWithin(rowStart, rowStart + 1, rowStart + spectroWidth);
-
-            // Update Image Data Cache (shift left)
-            const rowStartImg = rowStart * 4;
-            this.imageDataCache.data.copyWithin(rowStartImg, rowStartImg + 4, rowStartImg + spectroWidth * 4);
+            const rowStartImg = y * rowBytes;
+            pixels.copyWithin(rowStartImg, rowStartImg + 4, rowStartImg + rowBytes);
         }
 
         // Append new column
@@ -200,9 +181,6 @@ export class Spectrogram {
                     dbValue = v1 + (v2 - v1) * frac;
                 }
             }
-
-            // Write to buffer
-            this.spectrogramBuffer[y * width + (width - 1)] = dbValue;
 
             // Write to Image Data
             const color = this.dbToColor(dbValue);

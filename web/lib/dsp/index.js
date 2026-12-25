@@ -14,7 +14,10 @@ export {
 // Utilities
 export {
   applyBiquadFilter,
+  calcLowShelfCoeffs,
   calcHighShelfCoeffs,
+  calcHighShelfEQCoeffs,
+  calcPeakingCoeffs,
   calcHighPassCoeffs,
   dbToLinear,
   linearToDb,
@@ -67,50 +70,7 @@ export {
   analyzeSpectrum
 } from './fft.js';
 
-// Saturation
-export {
-  SATURATION_DEFAULTS,
-  Saturator,
-  createSaturationCurve,
-  createExciterCurve,
-  applySaturation,
-  applyWarmth,
-  applyTapeSaturation
-} from './saturation.js';
-
-// Dynamic Leveler
-export {
-  DYNAMIC_LEVELER_DEFAULTS,
-  DynamicLeveler,
-  applyDynamicLeveling,
-  analyzeDynamics,
-  applyVoiceLeveling,
-  applyMusicLeveling
-} from './dynamic-leveler.js';
-
-// Multiband Compression
-export {
-  CROSSOVER_DEFAULTS,
-  MULTIBAND_PRESETS,
-  MultibandCompressor,
-  applyMultibandCompression,
-  applyGentleCompression,
-  applyMasteringCompression
-} from './multiband.js';
-
-// Transient Shaper
-export {
-  TRANSIENT_DEFAULTS,
-  TRANSIENT_PRESETS,
-  TransientShaper,
-  shapeTransients,
-  applyTransientPreset,
-  addPunch,
-  smoothTransients,
-  tightenSound
-} from './transient.js';
-
-// Multiband Transient Shaper (Suno Optimization)
+// Multiband Transient Shaper
 export {
   applyMultibandTransient
 } from './multiband-transient.js';
@@ -175,4 +135,11 @@ export {
   applyTwoStageSoftClip,
   applyMasteringSoftClip
 } from './soft-clipper.js';
+
+// Canonical Mastering Chain
+export {
+  applyParametricEQ,
+  applyGlueCompressor,
+  processMasteringChain
+} from './chain.js';
 
