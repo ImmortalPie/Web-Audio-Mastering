@@ -47,10 +47,17 @@ See [DSP-SIGNAL-CHAIN.md](DSP-SIGNAL-CHAIN.md) for more details on the DSP signa
 
 ## What Changed in This Fork
 
+### New Features & Architecture
 - **Standalone Web App:** Removed Electron desktop dependencies and build targets so the app runs purely as a lightweight static web app.
 - **Batch Folder Mastering:** Added local folder batch processing ([web/ui/batch.js](web/ui/batch.js)) to master multiple audio files in one pass, with optional `AI Fix` EQ + `Studio` (48kHz/24-bit) defaults and export to a chosen output folder or browser downloads.
-- **Shared DSP Chain & Tests:** Extracted a unified DSP chain ([web/lib/dsp/chain.js](web/lib/dsp/chain.js)) and added Vitest unit tests ([web/lib/dsp/dsp.test.js](web/lib/dsp/dsp.test.js)).
-- **Static Hosting Build Fixes:** Updated [vite.config.js](vite.config.js) to use relative asset paths (`./`) for any static host or subpath and keep the Vite cache in root `node_modules/.vite`.
+- **Shared DSP Chain & Tests:** Extracted a single canonical DSP signal chain ([web/lib/dsp/chain.js](web/lib/dsp/chain.js)) and added Vitest unit tests ([web/lib/dsp/dsp.test.js](web/lib/dsp/dsp.test.js)).
+
+### Fixes
+- **Preview / Export Parity:** Unified the Web Worker and main-thread fallback onto [web/lib/dsp/chain.js](web/lib/dsp/chain.js) so preview, metering, and WAV export stay consistent.
+- **Controls & Slider Parsing:** Fixed `targetLufs` to parse decimals (`parseFloat`) instead of integers, and fixed `stereoWidth` so `0%` (mono) is preserved instead of falling back to `100%` ([web/ui/controls.js](web/ui/controls.js)).
+- **Spectrogram Performance:** Removed the redundant `spectrogramBuffer` allocation and scrolled `ImageData` directly in [web/ui/spectrogram.js](web/ui/spectrogram.js).
+- **DSP & UI Cleanup:** Removed the unused `Auto Level` toggle and legacy DSP modules (`dynamic-leveler.js`, `multiband.js`, `saturation.js`, `transient.js`), and aligned default presets (`AI Fix` EQ + `Studio` 48kHz/24-bit).
+- **Static Hosting Build:** Updated [vite.config.js](vite.config.js) to use relative asset paths (`./`) for any static host or subpath and keep the Vite cache in root `node_modules/.vite`.
 
 ## Usage
 
